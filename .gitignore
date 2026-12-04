@@ -1,6 +1,3 @@
 ﻿models/best_vgg16.pth
-sample_data/NC_H09_20240319_*.nc
-sample_data/NC_H09_20240324_*.nc
-sample_data/NC_H09_20240329_0600*.nc
-sample_data/NC_H09_20240329_0800*.nc
 __pycache__/
+proses_20_sampel.py
