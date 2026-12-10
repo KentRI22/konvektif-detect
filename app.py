@@ -163,7 +163,7 @@ GRID = "#E2E8F0"
 TXT_HI, TXT, TXT_DIM = "#0F172A", "#1E293B", "#475569"
 NODATA_BG, NODATA_HATCH = "#F1F5F9", "#CBD5E1"
 ISO_K, ISO_C = 235.0, "#0F172A"
-ISO_PUBLIC = "#0B63B6"                      # isoterm −38 °C pada peta publik (latar abu-abu)
+ISO_PUBLIC = "#C026D3"                      # isoterm −38 °C pada peta publik (magenta: kontras di kuning & biru)
 DEFAULT_CITY = "Bandung"
 # Kota yang diberi label nama di peta (sisanya hanya titik, agar label tidak bertumpuk).
 # Posisi label per kota: (geser bujur, geser lintang, ha, va). Kota tanpa entri memakai kanan-atas;
@@ -872,22 +872,24 @@ def make_city_map(cres, selected: str) -> Figure:
     ax = fig.add_axes([0.09, 2.2 / fig_h, ax_w / 10.0, ax_h / fig_h])
     _geo_axes(ax, lon_step=0.5, lat_step=0.5)
     bt_c = bt - 273.15
-    cmap = mpl.colormaps["gray_r"].with_extremes(bad=NODATA_BG)
+    # Palet sama dengan panel B Mode Teknis: kuning pucat = hangat (cerah/awan rendah), biru tua = dingin (awan tinggi).
+    # Dipilih agar "makin pekat = makin tinggi awannya" sesuai intuisi awam (skala abu-abu IR terasa terbalik).
+    cmap = mpl.colormaps[BT_CMAP].with_extremes(bad=NODATA_BG)
     im = ax.imshow(np.ma.masked_invalid(bt_c), cmap=cmap, vmin=BT_VMIN - 273.15, vmax=BT_VMAX - 273.15,
                    origin=origin, extent=[x0, x1, y0, y1], interpolation="nearest", zorder=1)
-    has_iso = _iso_contour(ax, lon, lat, bt_c, level=ISO_K - 273.15, lw=1.3, color=ISO_PUBLIC)
+    has_iso = _iso_contour(ax, lon, lat, bt_c, level=ISO_K - 273.15, lw=1.4, color=ISO_PUBLIC)
     _draw_basemap(ax, load_basemap((round(vx0, 1), round(vx1, 1), round(vy0, 1), round(vy1, 1))))
 
     if sel is not None and sel.get("win_lon"):
         (wx0, wx1), (wy0, wy1) = sel["win_lon"], sel["win_lat"]
         col = CLASS_COLORS[sel["pred"]] if sel["valid"] else "#64748B"
-        for lw, c in ((6.0, "white"), (3.0, col)):
+        for lw, c in ((6.0, TXT_HI), (3.0, col)):
             ax.add_patch(Rectangle((wx0, wy0), wx1 - wx0, wy1 - wy0, fill=False, edgecolor=c, lw=lw, zorder=8))
     for w in cres["windows"]:
         is_sel = w["name"] == selected
         col = CLASS_COLORS[w["pred"]] if w["valid"] else "#94A3B8"
         ax.plot(w["lon"], w["lat"], marker="o" if w["valid"] else "X", ms=15 if is_sel else 10.5, mfc=col,
-                mec=TXT_HI if is_sel else "white", mew=2.0 if is_sel else 1.6, zorder=10 if is_sel else 9)
+                mec=TXT_HI, mew=2.4 if is_sel else 1.3, zorder=10 if is_sel else 9)
         if is_sel or w["name"] not in CITY_NO_LABEL:
             dx, dy, ha, va = LABEL_POS.get(w["name"], (0.07, 0.035, "left", "bottom"))
             t = ax.text(w["lon"] + dx, w["lat"] + dy, w["name"], fontsize=11.5 if is_sel else 9.5,
@@ -898,18 +900,18 @@ def make_city_map(cres, selected: str) -> Figure:
     _titles(ax, "Kondisi awan per kota · data arsip", wib_text(cres.get("dt_obj")))
 
     cax = fig.add_axes([0.2, 1.42 / fig_h, 0.6, 0.17 / fig_h])
-    cb = _cbar(fig, im, cax, "Suhu puncak awan (°C): makin putih = makin dingin dan makin tinggi",
-               orientation="horizontal", extend="both")
+    cb = _cbar(fig, im, cax, "Suhu puncak awan (°C): kuning pucat = hangat (cerah/awan rendah) · "
+               "biru tua = dingin (awan tinggi)", orientation="horizontal", extend="both")
     if has_iso:
         cb.ax.axvline(ISO_K - 273.15, color=ISO_PUBLIC, lw=1.8)
     cb.ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: dec(v, 0)))
     r_km = cres.get("radius_km", PS / 2 * 0.05 * 111)
-    handles = [Line2D([], [], marker="o", ls="none", mfc=CLASS_COLORS[k], mec="white", ms=11, label=PUBLIC_NAMES[k])
-               for k in range(4)]
+    handles = [Line2D([], [], marker="o", ls="none", mfc=CLASS_COLORS[k], mec=TXT_HI, mew=1.2, ms=11,
+                      label=PUBLIC_NAMES[k]) for k in range(4)]
     handles.append(Patch(facecolor="none", edgecolor=TXT_HI, lw=2.2,
                          label=f"Kawasan analisis {selected} (±{dec(2 * r_km, 0)} × {dec(2 * r_km, 0)} km)"))
     if any(not w["valid"] for w in cres["windows"]):
-        handles.append(Line2D([], [], marker="X", ls="none", mfc="#94A3B8", mec="white", ms=10, label="Data tidak valid"))
+        handles.append(Line2D([], [], marker="X", ls="none", mfc="#94A3B8", mec=TXT_HI, ms=10, label="Data tidak valid"))
     if has_iso:
         handles.append(Line2D([], [], color=ISO_PUBLIC, lw=1.8, label="Batas −38 °C (puncak sangat dingin)"))
     fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=2, frameon=False,
@@ -1763,8 +1765,9 @@ def render_public() -> None:
     rkey = (sample["key"], arch)
     map_png = cached_png("city_map", rkey, cres, (city,))
     md(card("Di mana awannya?", img_html(map_png, f"Peta kondisi awan per kota, kawasan analisis {city}")
-            + "<div class='note'><b>Cara membaca:</b> gambar latar adalah citra satelit inframerah; makin putih, "
-              "makin dingin dan makin tinggi puncak awannya. Titik berwarna adalah kota beserta kategorinya. Kotak "
+            + "<div class='note'><b>Cara membaca:</b> warna latar adalah suhu puncak awan dari satelit. Kuning pucat "
+              "berarti hangat (langit cerah atau awan rendah); makin biru tua, makin dingin dan makin tinggi awannya. "
+              "Titik berwarna adalah kota beserta kategorinya. Kotak "
               f"bergaris adalah kawasan radius ±{dec(r_km, 0)} km yang dianalisis untuk {escape(city)}.</div>",
             kicker="Peta", meta=escape(wib_text(cres.get("dt_obj")))))
 
