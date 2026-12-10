@@ -1,17 +1,20 @@
 # app.py
 # ════════════════════════════════════════════════════════════════════════
-# FC4 — Dashboard Pemantauan Kondisi Awan Konvektif Jawa Barat
+# FC4 — Dashboard Pemantauan Kondisi Awan Jawa Barat
 # Citra Himawari-9 AHI kanal 13 (IR1, 10,4 μm) · Klasifikasi CNN (transfer learning)
 #
 # Dua tampilan:
 #   1. Pemantauan Masyarakat (default) — bahasa awam, auto-load data sampel,
-#      kartu kondisi per zona, peta berlabel, unduh ringkasan.
-#   2. Eksplorasi Teknis (Peneliti/Penguji) — unggah NetCDF, pilih arsitektur,
-#      threshold & Grad-CAM, scatter BT vs confidence, detail patch, evaluasi model.
+#      pemilih kabupaten/kota (jendela geser 32×32 berpusat di kota, radius ±89 km),
+#      banner data arsip, kartu kota (kategori + suhu °C), peta per kota, unduh ringkasan.
+#      Detail teknis (Kelvin, keyakinan, koordinat) ada di expander "Lihat Detail Teknis".
+#   2. Eksplorasi Teknis (Peneliti/Penguji) — kisi tetap (protokol evaluasi baku),
+#      unggah NetCDF, pilih arsitektur, threshold & Grad-CAM, detail patch, evaluasi model
+#      multi-seed dari models/hasil_evaluasi.json (keluaran notebook Tahap 1).
 #
-# Backend inferensi `fc3_inference.py` TIDAK diubah; app.py hanya memanggil
-# fc3.load_model, fc3.build_cam_engine, fc3.run_inference, fc3.get_best_arch,
-# fc3.get_region, fc3.PatchDatasetInfer, dan konstanta fc3.*.
+# app.py memanggil fc3.load_model, fc3.build_cam_engine, fc3.run_inference,
+# fc3.run_city_inference, fc3.get_best_arch, fc3.get_region, fc3.PatchDatasetInfer,
+# fc3.KOTA, dan konstanta fc3.*.
 #
 # Catatan posisi sistem: prototipe PEMANTAUAN berbasis arsip citra satelit untuk
 # edukasi dan riset — BUKAN layanan peringatan dini resmi BMKG.
@@ -89,17 +92,24 @@ SENSOR_TAG = "Himawari-9 AHI · Kanal 13 (IR1) · 10,4 μm"
 # lolos rentang kecerahan, chroma, dan separasi buta warna (ΔE ≥ 11,8) di latar putih.
 # Warna TIDAK pernah menjadi satu-satunya pembawa makna: selalu disertai teks label.
 CLASS_COLORS = {0: "#3B8BD0", 1: "#D9A520", 2: "#E3521B", 3: "#A01C2E"}
-CLASS_ICON = {0: "☀️", 1: "🌥️", 2: "☁️", 3: "⛈️"}
+CLASS_ICON = {0: "☀️", 1: "🌥️", 2: "☁️", 3: "🌧️"}
 
 # Nama kelas untuk masyarakat umum (informatif, bukan status bahaya/siaga).
 PUBLIC_NAMES = {
     0: "Cerah hingga Berawan Rendah",
     1: "Berawan Menengah",
-    2: "Awan Konvektif Sedang",
-    3: "Awan Konvektif Tebal (Cumulonimbus)",
+    2: "Awan Mulai Menjulang",
+    3: "Awan Puncak Sangat Dingin (Potensi Hujan Lebat)",
 }
 PUBLIC_SHORT = {0: "Cerah / Berawan Rendah", 1: "Berawan Menengah",
-                2: "Konvektif Sedang", 3: "Konvektif Tebal (Cb)"}
+                2: "Mulai Menjulang", 3: "Puncak Sangat Dingin"}
+# Satu kalimat untuk kartu utama kota (penjelasan panjang ada di expander).
+CLASS_BRIEF = {
+    0: "Puncak awan hangat: langit cerah atau hanya berawan rendah.",
+    1: "Awan lapisan menengah; belum tampak awan yang tumbuh tinggi.",
+    2: "Ada awan yang tumbuh cukup tinggi dan dapat berkembang menjadi awan hujan.",
+    3: "Puncak awan sangat dingin dan tinggi; kawasan ini berpotensi mengalami hujan lebat.",
+}
 TECH_SHORT = {0: "Low / Clear", 1: "Mid-level", 2: "Mod. Conv", 3: "Deep Conv"}
 CLASS_RANGE_C = {0: "di atas ±0 °C", 1: "±0 hingga −13 °C", 2: "−13 hingga −38 °C", 3: "di bawah −38 °C"}
 CLASS_RANGE_K = {0: "BT ≥ 273 K", 1: "260 ≤ BT < 273 K", 2: "235 ≤ BT < 260 K", 3: "BT < 235 K"}
@@ -107,9 +117,12 @@ CLASS_DESC = {
     0: "Puncak awan relatif hangat. Langit cerah atau hanya tertutup awan rendah; "
        "ciri awan konvektif tidak tampak pada citra satelit.",
     1: "Awan lapisan menengah. Belum menunjukkan ciri awan konvektif yang tumbuh menjulang.",
-    2: "Awan yang sedang tumbuh menjulang. Awan jenis ini dapat berkembang menjadi awan hujan.",
-    3: "Puncak awan sangat tinggi dan dingin, ciri khas awan Cumulonimbus. Awan jenis ini "
-       "umumnya dapat disertai hujan deras, petir, dan angin kencang.",
+    2: "Awan yang mulai tumbuh menjulang; puncaknya sudah cukup dingin (−13 hingga −38 °C). Awan jenis ini "
+       "dapat berkembang menjadi awan hujan.",
+    3: "Puncak awan sangat dingin (di bawah −38 °C), menandakan awan yang tumbuh sangat tinggi. "
+       "Kawasan dengan kategori ini berpotensi mengalami hujan lebat, kadang disertai petir dan angin "
+       "kencang. Karena satu kotak analisis selebar ±178 km, kategori ini menggambarkan kondisi sekumpulan "
+       "awan di kawasan tersebut, bukan satu awan tertentu.",
 }
 # Batas BT median label proksi (identik dengan Tabel pelabelan di naskah Bab III).
 PROXY_EDGES_K = (235.0, 260.0, 273.0)
@@ -117,43 +130,14 @@ PROXY_EDGES_K = (235.0, 260.0, 273.0)
 ZONE_ORDER = ("jabar_barat", "jabar_timur")
 ZONE_TITLE = {"jabar_barat": "Zona Barat", "jabar_timur": "Zona Timur"}
 
-# Titik acuan kota (koordinat pusat kota, pembulatan ±0,05°) untuk orientasi peta
-# dan daftar wilayah yang tercakup tiap zona. show=True -> diberi label di peta.
-REF_PLACES = [
-    # (nama, lintang, bujur, provinsi, tampil_label)
-    ("Serang", -6.120, 106.150, "Banten", True),
-    ("Cilegon", -6.002, 106.011, "Banten", False),
-    ("Pandeglang", -6.308, 106.106, "Banten", False),
-    ("Rangkasbitung", -6.359, 106.249, "Banten", False),
-    ("Tangerang", -6.178, 106.630, "Banten", False),
-    ("Jakarta", -6.175, 106.827, "DKI Jakarta", True),
-    ("Bogor", -6.595, 106.806, "Jawa Barat", True),
-    ("Depok", -6.402, 106.794, "Jawa Barat", False),
-    ("Bekasi", -6.238, 106.976, "Jawa Barat", False),
-    ("Sukabumi", -6.922, 106.927, "Jawa Barat", True),
-    ("Pelabuhanratu", -6.987, 106.551, "Jawa Barat", False),
-    ("Cianjur", -6.817, 107.142, "Jawa Barat", False),
-    ("Karawang", -6.305, 107.301, "Jawa Barat", True),
-    ("Purwakarta", -6.556, 107.443, "Jawa Barat", False),
-    ("Bandung", -6.917, 107.619, "Jawa Barat", True),
-    ("Cimahi", -6.872, 107.542, "Jawa Barat", False),
-    ("Subang", -6.571, 107.759, "Jawa Barat", False),
-    ("Sumedang", -6.858, 107.920, "Jawa Barat", False),
-    ("Garut", -7.218, 107.909, "Jawa Barat", True),
-    ("Indramayu", -6.327, 108.325, "Jawa Barat", True),
-    ("Majalengka", -6.836, 108.228, "Jawa Barat", False),
-    ("Cirebon", -6.706, 108.557, "Jawa Barat", True),
-    ("Kuningan", -6.976, 108.483, "Jawa Barat", False),
-    ("Tasikmalaya", -7.327, 108.221, "Jawa Barat", True),
-    ("Ciamis", -7.326, 108.353, "Jawa Barat", False),
-    ("Banjar", -7.370, 108.533, "Jawa Barat", False),
-    ("Pangandaran", -7.686, 108.654, "Jawa Barat", True),
-]
 
 ARCH_OPTIONS = {"ResNet-50": "resnet50", "VGG-16": "vgg16", "MobileNetV2": "mobilenet_v2"}
 ARCH_DISPLAY = {v: k for k, v in ARCH_OPTIONS.items()}
 
-# Metrik evaluasi test set hasil notebook training (persen) — final, tidak diubah.
+# Metrik LAMA (satu run, split per timestamp) — hanya dipakai bila models/hasil_evaluasi.json
+# (rerata ± SD lima seed, split per hari, keluaran notebook Tahap 1) belum disalin.
+EVAL_FILE = MODEL_DIR / "hasil_evaluasi.json"
+PARAMS_M = {"resnet50": 23.52, "vgg16": 134.28, "mobilenet_v2": 2.23}
 MODEL_SPECS = {
     "resnet50":     {"accuracy": 91.67, "precision": 90.00, "recall": 89.00, "f1": 88.66, "params_m": 23.52},
     "vgg16":        {"accuracy": 91.67, "precision": 89.00, "recall": 89.00, "f1": 88.81, "params_m": 134.28},
@@ -179,6 +163,18 @@ GRID = "#E2E8F0"
 TXT_HI, TXT, TXT_DIM = "#0F172A", "#1E293B", "#475569"
 NODATA_BG, NODATA_HATCH = "#F1F5F9", "#CBD5E1"
 ISO_K, ISO_C = 235.0, "#0F172A"
+ISO_PUBLIC = "#0B63B6"                      # isoterm −38 °C pada peta publik (latar abu-abu)
+DEFAULT_CITY = "Bandung"
+# Kota yang diberi label nama di peta (sisanya hanya titik, agar label tidak bertumpuk).
+# Posisi label per kota: (geser bujur, geser lintang, ha, va). Kota tanpa entri memakai kanan-atas;
+# Cimahi tidak diberi label kecuali dipilih karena berimpit dengan Bandung.
+LABEL_POS = {"Jakarta": (-0.07, 0.035, "right", "bottom"), "Depok": (-0.07, 0.0, "right", "center"),
+             "Bogor": (0.07, 0.0, "left", "center"), "Cianjur": (-0.07, 0.035, "right", "bottom"),
+             "Sukabumi": (-0.07, 0.035, "right", "bottom"), "Purwakarta": (-0.07, 0.035, "right", "bottom"),
+             "Garut": (-0.07, 0.035, "right", "bottom"), "Tasikmalaya": (-0.07, -0.045, "right", "top"),
+             "Ciamis": (0.0, 0.075, "center", "bottom"), "Banjar": (0.07, -0.045, "left", "top"),
+             "Sumedang": (0.07, -0.045, "left", "top"), "Majalengka": (0.07, 0.035, "left", "bottom")}
+CITY_NO_LABEL = {"Cimahi"}
 BT_VMIN, BT_VMAX = 190.0, 310.0
 BT_CMAP, CAM_CMAP = "YlGnBu_r", "inferno"   # BT: makin gelap = makin dingin; saliency sekuensial
 
@@ -241,10 +237,12 @@ footer { visibility: hidden; }
 .stDownloadButton button, .stButton button { min-height: 3rem; font-weight: 700; }
 
 /* Pemilih mode di bagian atas */
-.st-key-mode_switch [role="radiogroup"] { gap: 10px; flex-wrap: wrap; }
+.st-key-mode_switch [role="radiogroup"] { gap: 6px; flex-wrap: wrap; }
 .st-key-mode_switch [role="radiogroup"] > label, .st-key-mode_switch [role="radiogroup"] > div {
-  border: 2px solid var(--line2); border-radius: 12px; padding: 10px 16px; margin: 0; background: #fff;
+  border: 1px solid var(--line2); border-radius: 10px; padding: 4px 10px; margin: 0; background: #fff;
 }
+.st-key-mode_switch [role="radiogroup"] label p { font-size: .82rem !important; font-weight: 600; }
+.st-key-mode_switch [data-testid="stWidgetLabel"] p { font-size: .78rem !important; color: var(--ink3); }
 .st-key-mode_switch [role="radiogroup"] > label:has(input:checked),
 .st-key-mode_switch [role="radiogroup"] > div:has(input:checked) {
   border-color: var(--brand); background: var(--brand-soft);
@@ -252,9 +250,9 @@ footer { visibility: hidden; }
 
 /* Hero */
 .hero { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; align-items: flex-end;
-        padding: 4px 0 16px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+        padding: 0 0 6px; margin-bottom: 4px; }
 .hero-kicker { font-size: .78rem; letter-spacing: .1em; text-transform: uppercase; color: var(--brand); font-weight: 800; }
-.hero-title { font-size: 2.05rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; margin: 6px 0 6px; color: var(--ink); }
+.hero-title { font-size: 1.75rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; margin: 6px 0 6px; color: var(--ink); }
 .hero-sub { font-size: 1.05rem; color: var(--ink2); max-width: 760px; }
 .hero-side { font-size: .85rem; color: var(--ink3); text-align: left; }
 
@@ -283,6 +281,59 @@ footer { visibility: hidden; }
 /* Ringkasan kalimat */
 .summary { font-size: 1.15rem; line-height: 1.7; color: var(--ink); }
 .summary b { font-weight: 800; }
+
+/* Banner data arsip (menonjol, bukan alarm) */
+.archive-banner { display: flex; gap: 14px; align-items: flex-start; background: #FFF7E6; border: 2px solid #F59E0B;
+                  border-left: 10px solid #D97706; border-radius: 14px; padding: 16px 20px; margin: 8px 0 18px; }
+.archive-banner .ab-icon { font-size: 1.9rem; line-height: 1; }
+.archive-banner .ab-main { font-size: 1.2rem; font-weight: 800; color: #7C2D12; line-height: 1.45; }
+.archive-banner .ab-sub { font-size: .95rem; color: #9A3412; margin-top: 6px; line-height: 1.55; }
+
+/* Kartu kota gaya aplikasi cuaca */
+.wx { position: relative; border-radius: 20px; padding: 22px 26px 18px; margin: 4px 0 18px;
+      background: linear-gradient(135deg, var(--bg) 0%, #FFFFFF 72%); border: 1px solid var(--line);
+      border-left: 10px solid var(--c); box-shadow: 0 1px 2px rgba(15,23,42,.05), 0 12px 30px -22px rgba(15,23,42,.35); }
+.wx-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.wx .city-name { font-size: 2rem; line-height: 1.1; }
+.wx-sub { color: var(--ink3); font-size: .92rem; margin-top: 4px; }
+.wx-icon { font-size: 4.2rem; line-height: 1; }
+.wx-main { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+.wx-temp { font-size: 3.8rem; font-weight: 800; letter-spacing: -.03em; line-height: .95; color: var(--ink);
+           font-variant-numeric: tabular-nums; }
+.wx-tl { font-size: .98rem; color: var(--ink2); padding-bottom: 6px; line-height: 1.45; }
+.wx-tl b { color: var(--ink); }
+.wx-cat { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 1.4rem; font-weight: 800; color: var(--ink); }
+.wx-cat i { display: inline-block; width: 16px; height: 16px; border-radius: 4px; background: var(--c); flex: none; }
+.wx-desc { font-size: 1.05rem; color: var(--ink2); margin-top: 4px; line-height: 1.55; }
+.wx-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.wx-meta span { background: rgba(255,255,255,.8); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px;
+                font-size: .9rem; color: var(--ink2); }
+.wx-meta b { color: var(--ink); }
+.wx-note { font-size: .9rem; color: var(--ink3); margin-top: 12px; line-height: 1.55; }
+.legend-row { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: .92rem; color: var(--ink2); margin: 2px 0 8px; }
+.legend-row b { color: var(--ink); }
+.st-key-public_city_pills [data-testid="stWidgetLabel"] p { font-size: 1rem !important; }
+.st-key-public_city_pills button p { font-size: .95rem; }
+@media (max-width: 640px) {
+  .hero-sub, .hero-kicker { display: none; }
+  .archive-banner { padding: 10px 12px; gap: 10px; border-left-width: 6px; }
+  .archive-banner .ab-icon { font-size: 1.3rem; }
+  .archive-banner .ab-main { font-size: .98rem; }
+  .archive-banner .ab-sub { font-size: .85rem; }
+  .legend-row { font-size: .85rem; gap: 4px 12px; }
+  .wx { padding: 16px 16px 14px; }
+  .wx .city-name { font-size: 1.6rem; }
+  .wx-icon { font-size: 2.8rem; }
+  .wx-temp { font-size: 3rem; }
+}
+
+/* Kartu kota & daftar kota */
+.city-name { font-size: 1.6rem; font-weight: 800; color: var(--ink); letter-spacing: -.01em; }
+.pillrow { margin: 4px 0 12px; }
+.pillrow .ph { font-weight: 700; font-size: .92rem; color: var(--ink2); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.pill { display: inline-block; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line2); background: #fff;
+        margin: 3px 6px 3px 0; font-size: .9rem; color: var(--ink); }
+.pill.sel { border: 2px solid var(--ink); font-weight: 800; }
 
 /* Kartu zona */
 .zone { border-left: 10px solid var(--c); }
@@ -355,6 +406,7 @@ footer { visibility: hidden; }
              font-weight: 800; padding: 10px 12px; border-bottom: 2px solid var(--line2); white-space: nowrap; background: var(--soft); }
 .dtable td { padding: 11px 12px; border-bottom: 1px solid var(--line); color: var(--ink); vertical-align: middle; }
 .dtable td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dtable td:first-child { white-space: nowrap; }
 .dtable tr.best td { background: #FFF7ED; }
 .dtable tr.best td:first-child { box-shadow: inset 4px 0 0 #E3521B; }
 .badge { font-size: .7rem; letter-spacing: .06em; font-weight: 800; color: #9A3412; background: #FFEDD5;
@@ -591,11 +643,12 @@ def manual_gradcam(rkey: tuple, _result: dict, arch: str, idx: int, target: int)
 
 
 @st.cache_resource(show_spinner=False)
-def load_basemap() -> list:
+def load_basemap(bbox: tuple | None = None) -> list:
     """Garis pantai & batas provinsi (Natural Earth via Cartopy) — OPSIONAL.
 
-    Bila cartopy/shapely tidak terpasang atau unduhan gagal, peta tetap tampil
-    dengan titik kota sebagai acuan. Nonaktifkan dengan env KONVEKTIF_BASEMAP=0.
+    `bbox` = (bujur_barat, bujur_timur, lintang_selatan, lintang_utara); default
+    domain kisi analisis. Bila cartopy/shapely tidak terpasang atau unduhan gagal,
+    peta tetap tampil tanpa garis pantai. Nonaktifkan dengan env KONVEKTIF_BASEMAP=0.
     """
     if os.environ.get("KONVEKTIF_BASEMAP", "1") == "0":
         return []
@@ -604,7 +657,8 @@ def load_basemap() -> list:
         from shapely.geometry import box
     except Exception:  # noqa: BLE001
         return []
-    bb = box(fc3.LON_MIN - 0.6, fc3.LAT_MIN - 0.6, fc3.LON_MAX + 0.6, fc3.LAT_MAX + 0.6)
+    x0, x1, y0, y1 = bbox or (fc3.LON_MIN, fc3.LON_MAX, fc3.LAT_MIN, fc3.LAT_MAX)
+    bb = box(x0 - 0.6, y0 - 0.6, x1 + 0.6, y1 + 0.6)
     lines = []
 
     def _flatten(g):
@@ -634,6 +688,57 @@ def load_basemap() -> list:
     return lines
 
 
+@st.cache_data(show_spinner=False, ttl=300)
+def load_eval(path: str, signature: int) -> dict | None:
+    """Ringkasan evaluasi multi-seed dari notebook Tahap 1 (models/hasil_evaluasi.json)."""
+    p = Path(path)
+    if not p.exists():
+        return None
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    return d if isinstance(d, dict) and d.get("model") else None
+
+
+def eval_signature() -> int:
+    return int(EVAL_FILE.stat().st_mtime) if EVAL_FILE.exists() else 0
+
+
+def current_eval() -> dict | None:
+    return load_eval(str(EVAL_FILE), eval_signature())
+
+
+def test_n() -> int:
+    ev = current_eval()
+    return int(ev["n_uji"]) if ev and ev.get("n_uji") else TEST_N
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def _city_cached(_path: str, key: tuple, arch: str) -> dict:
+    model, _ = load_bundle(arch, str(MODEL_DIR))
+    with _infer_lock():
+        return fc3.run_city_inference(_path, model)
+
+
+def run_city_safe(path: str, key: tuple, arch: str) -> dict:
+    """Inferensi jendela kota ter-cache; galat dikembalikan sebagai dict."""
+    try:
+        return _city_cached(path, key, arch)
+    except FileNotFoundError as e:
+        return {"error": f"Berkas model/data tidak ditemukan. {e}", "kind": "missing"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"Inferensi gagal — {type(e).__name__}: {e}", "kind": "runtime"}
+
+
+def temp_phrase(bt_k: float) -> str:
+    """Penjelasan singkat suhu puncak awan (ambang sama dengan pelabelan)."""
+    return {3: "Sangat dingin: puncak awan sangat tinggi.",
+            2: "Dingin: ada awan yang tumbuh cukup tinggi.",
+            1: "Sejuk: awan lapisan menengah.",
+            0: "Hangat: langit cerah atau hanya awan rendah."}[proxy_label(bt_k)]
+
+
 # ════════════════════════════════════════════════════════════════════════
 # 6. GEOMETRI KISI & RINGKASAN ZONA
 # ════════════════════════════════════════════════════════════════════════
@@ -644,86 +749,6 @@ def _edges(coords, n_pix):
     a = coords[0] - res / 2
     b = coords[0] + (n_pix - 0.5) * res
     return float(min(a, b)), float(max(a, b))
-
-
-def domain_extent(result):
-    lat, lon = result["lat_jb"], result["lon_jb"]
-    h, w = result["bt_jb"].shape
-    x0, x1 = _edges(lon, w)
-    y0, y1 = _edges(lat, h)
-    return x0, x1, y0, y1
-
-
-def grid_cells(result) -> list[dict]:
-    """Semua sel kisi (termasuk yang dibuang) beserta batas geografis & prediksi."""
-    lat = np.asarray(result["lat_jb"], dtype=float)
-    lon = np.asarray(result["lon_jb"], dtype=float)
-    pm, pr = result["patch_map"], result["proba_map"]
-    cells = []
-    for ri in range(result["n_rows"]):
-        y0, y1 = _edges(lat[ri * PS:(ri + 1) * PS], PS)
-        for ci in range(result["n_cols"]):
-            x0, x1 = _edges(lon[ci * PS:(ci + 1) * PS], PS)
-            lon_c = float(result["lon_centers"][ci])
-            k = int(pm[ri, ci])
-            cells.append({
-                "ri": ri, "ci": ci, "x0": x0, "x1": x1, "y0": y0, "y1": y1,
-                "lat_c": float(result["lat_centers"][ri]), "lon_c": lon_c,
-                "region": fc3.get_region(lon_c), "cls": k,
-                "conf": float(pr[ri, ci].max()) if k >= 0 else None,
-            })
-    return cells
-
-
-def _in_cell(pl, c) -> bool:
-    return c["x0"] <= pl[2] <= c["x1"] and c["y0"] <= pl[1] <= c["y1"]
-
-
-def places_text(places) -> str:
-    """'Jawa Barat: Bogor, Bandung · DKI Jakarta: Jakarta'."""
-    groups = {}
-    for name, _, _, prov, _ in places:
-        groups.setdefault(prov, []).append(name)
-    order = ["Jawa Barat", "DKI Jakarta", "Banten"]
-    parts = [f"<b>{escape(p)}</b>: {escape(', '.join(groups[p]))}" for p in order if p in groups]
-    return " · ".join(parts)
-
-
-def zone_summaries(result) -> list[dict]:
-    cells = grid_cells(result)
-    pidx = {(p["row"] // PS, p["col"] // PS): (i, p) for i, p in enumerate(result["patches"])}
-    out = []
-    for z in ZONE_ORDER:
-        zc = [c for c in cells if c["region"] == z]
-        if not zc:
-            continue
-        ext = (min(c["x0"] for c in zc), max(c["x1"] for c in zc),
-               min(c["y0"] for c in zc), max(c["y1"] for c in zc))
-        places = [pl for pl in REF_PLACES if any(_in_cell(pl, c) for c in zc)]
-        items = [pidx[(c["ri"], c["ci"])] for c in zc if (c["ri"], c["ci"]) in pidx]
-        info = {"zone": z, "title": ZONE_TITLE[z], "ext": ext, "places": places,
-                "n_cells": len(zc), "available": bool(items)}
-        if items:
-            ps = [p for _, p in items]
-            counts = {k: sum(p["pred"] == k for p in ps) for k in range(4)}
-            # Kelas terbanyak; bila seri, pilih kelas yang lebih intens (informasi lebih lengkap).
-            dom = max(range(4), key=lambda k: (counts[k], k))
-            dps = [p for p in ps if p["pred"] == dom]
-            info.update({
-                "counts": counts, "dom": dom, "n": len(ps),
-                "conf": float(np.mean([p["confidence"] for p in dps])),
-                "bt_median": float(np.median([p["bt_median"] for p in ps])),
-                "patch_idx": [i for i, _ in items],
-            })
-        out.append(info)
-    return out
-
-
-def uncovered_places(result) -> list:
-    x0, x1, y0, y1 = domain_extent(result)
-    cells = grid_cells(result)
-    return [pl for pl in REF_PLACES
-            if x0 <= pl[2] <= x1 and y0 <= pl[1] <= y1 and not any(_in_cell(pl, c) for c in cells)]
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -779,9 +804,10 @@ def _hatch_bg(ax, x0, x1, y0, y1):
 
 
 def _titles(ax, left, right=""):
-    ax.set_title(left, loc="left", color=TXT_HI, fontsize=13, fontweight=700, pad=10)
+    """Judul panel di kiri; keterangan di baris kedua sehingga tidak pernah bertumpuk."""
+    ax.set_title(left, loc="left", color=TXT_HI, fontsize=13, fontweight=700, pad=24 if right else 10)
     if right:
-        ax.set_title(right, loc="right", color=TXT_DIM, fontsize=10, pad=10)
+        ax.text(0.0, 1.015, right, transform=ax.transAxes, ha="left", va="bottom", color=TXT_DIM, fontsize=10)
 
 
 def _tag(ax, x, y, text, ha="left", va="top", size=10):
@@ -807,20 +833,6 @@ def _draw_basemap(ax, lines):
             ax.plot(arr[:, 0], arr[:, 1], color="#64748B", lw=0.8, ls=(0, (4, 2)), zorder=7)
 
 
-def _draw_places(ax, extent, label_size=10, only_labeled=False):
-    x0, x1, y0, y1 = extent
-    for name, la, lo, _, show in REF_PLACES:
-        if not (x0 <= lo <= x1 and y0 <= la <= y1):
-            continue
-        if only_labeled and not show:
-            continue
-        ax.plot(lo, la, marker="o", ms=5.5 if show else 3.8, mfc=TXT_HI, mec="white", mew=1.2, zorder=9)
-        if show:
-            t = ax.text(lo + 0.04, la + 0.03, name, fontsize=label_size, fontweight=700, color=TXT_HI,
-                        zorder=10, ha="left", va="bottom")
-            _halo(t, 3.2)
-
-
 def _text_on(hex_color: str) -> str:
     """Warna teks (gelap/terang) yang terbaca di atas warna isi."""
     h = hex_color.lstrip("#")
@@ -832,90 +844,85 @@ def _text_on(hex_color: str) -> str:
 # ════════════════════════════════════════════════════════════════════════
 # 8. FIGURE — TAMPILAN PUBLIK
 # ════════════════════════════════════════════════════════════════════════
-def make_public_map(result) -> Figure:
-    """Peta kondisi awan per sel kisi/zona dengan titik kota sebagai acuan."""
-    ext = domain_extent(result)
-    x0, x1, y0, y1 = ext
-    aspect = (y1 - y0) / max(x1 - x0, 1e-9)
-    fig = Figure(figsize=(9.5, 9.5 * aspect + 1.9), facecolor=FIG_BG)
-    ax = fig.add_axes([0.08, 0.24, 0.9, 0.68])
-    _geo_axes(ax)
-    _hatch_bg(ax, x0, x1, y0, y1)
-    cells = grid_cells(result)
-    many = len(cells) > 8
-    for c in cells:
-        w, h = c["x1"] - c["x0"], c["y1"] - c["y0"]
-        if c["cls"] >= 0:
-            col = CLASS_COLORS[c["cls"]]
-            ax.add_patch(Rectangle((c["x0"], c["y0"]), w, h, facecolor=col, alpha=0.80,
-                                   edgecolor="white", lw=2.5, zorder=2))
-        else:
-            ax.add_patch(Rectangle((c["x0"], c["y0"]), w, h, facecolor="#E2E8F0",
-                                   edgecolor="white", lw=2.5, zorder=2))
-        if many:
-            continue
-        zone = ZONE_TITLE.get(c["region"], c["region"]).upper()
-        if c["cls"] >= 0:
-            body = f"{zone}\n{PUBLIC_SHORT[c['cls']]}\nkeyakinan model {dec(c['conf'] * 100, 0)}%"
-        else:
-            body = f"{zone}\nData tidak valid"
-        # Kotak label di bagian bawah sel agar tidak menutupi kota-kota utama.
-        ax.text(c["x0"] + w / 2, c["y0"] + h * 0.035, body, ha="center", va="bottom", fontsize=12,
-                fontweight=700, color=TXT_HI, linespacing=1.4, zorder=11,
-                bbox=dict(boxstyle="round,pad=0.55", facecolor=(1, 1, 1, 0.94), edgecolor=SPINE, lw=0.8))
-    _draw_basemap(ax, load_basemap())
-    _draw_places(ax, ext, label_size=10.5)
-    ax.set_xlim(x0, x1)
-    ax.set_ylim(y0, y1)
-    _titles(ax, "Kondisi awan per zona", wib_text(result.get("dt_obj")))
-
-    handles = [Patch(facecolor=CLASS_COLORS[k], edgecolor="white", label=PUBLIC_NAMES[k]) for k in range(4)]
-    handles.append(Patch(facecolor=NODATA_BG, edgecolor=NODATA_HATCH, hatch="////",
-                         label="Di luar kisi analisis model"))
-    handles.append(Line2D([], [], marker="o", ls="none", mfc=TXT_HI, mec="white", ms=6, label="Kota (acuan)"))
-    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=2, frameon=False,
-               fontsize=11.5, labelcolor=TXT, handlelength=1.6, handleheight=1.1, columnspacing=1.8)
-    return fig
-
-
-def make_public_bt(result) -> Figure:
-    """Citra suhu puncak awan (°C) — bahasa awam."""
-    bt = result["bt_jb"]
-    lat, lon = result["lat_jb"], result["lon_jb"]
-    ext = domain_extent(result)
-    x0, x1, y0, y1 = ext
-    origin = "upper" if lat[0] > lat[-1] else "lower"
-    bt_c = bt - 273.15
-    aspect = (y1 - y0) / max(x1 - x0, 1e-9)
-    fig = Figure(figsize=(9.5, 9.5 * aspect + 1.7), facecolor=FIG_BG)
-    ax = fig.add_axes([0.07, 0.2, 0.9, 0.7])
-    _geo_axes(ax)
-    _hatch_bg(ax, x0, x1, y0, y1)
-    cmap = mpl.colormaps[BT_CMAP].with_extremes(bad=(0, 0, 0, 0))
-    im = ax.imshow(bt_c, cmap=cmap, vmin=BT_VMIN - 273.15, vmax=BT_VMAX - 273.15, origin=origin,
-                   extent=[x0, x1, y0, y1], interpolation="nearest", zorder=1)
-    _iso_contour(ax, lon, lat, bt_c, level=ISO_K - 273.15, lw=1.6)
-    for c in grid_cells(result):
-        ax.add_patch(Rectangle((c["x0"], c["y0"]), c["x1"] - c["x0"], c["y1"] - c["y0"], fill=False,
-                               edgecolor=TXT_HI, lw=1.2, ls=(0, (5, 3)), zorder=8))
-    _draw_basemap(ax, load_basemap())
-    _draw_places(ax, ext, label_size=10, only_labeled=True)
-    ax.set_xlim(x0, x1)
-    ax.set_ylim(y0, y1)
-    _titles(ax, "Suhu puncak awan dari satelit", "Kanal inframerah 10,4 μm")
-    cax = fig.add_axes([0.15, 0.085, 0.7, 0.035])
-    cb = _cbar(fig, im, cax, "Suhu puncak awan (°C) — makin biru tua = makin dingin & makin tinggi",
-               orientation="horizontal", extend="both")
-    cb.ax.axvline(ISO_K - 273.15, color=ISO_C, lw=1.6)
-    cb.ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: dec(v, 0)))
-    return fig
-
-
 # ════════════════════════════════════════════════════════════════════════
 # 9. FIGURE — TAMPILAN TEKNIS
 # ════════════════════════════════════════════════════════════════════════
+def make_city_map(cres, selected: str) -> Figure:
+    """Peta kondisi awan per kota: citra suhu puncak awan (°C, abu-abu seperti citra
+    satelit inframerah), titik kota berwarna kategori, dan kotak analisis kota terpilih."""
+    bt = np.asarray(cres["bt_region"], dtype=float)
+    lat, lon = np.asarray(cres["lat_region"], dtype=float), np.asarray(cres["lon_region"], dtype=float)
+    x0, x1 = _edges(lon, bt.shape[1])
+    y0, y1 = _edges(lat, bt.shape[0])
+    origin = "upper" if lat[0] > lat[-1] else "lower"
+    sel = next((w for w in cres["windows"] if w["name"] == selected), None)
+    # Tampilan diperbesar ke sekitar kota-kota + kotak analisis kota terpilih (bukan seluruh area baca).
+    lons, lats = [w["lon"] for w in cres["windows"]], [w["lat"] for w in cres["windows"]]
+    vx0, vx1 = min(lons) - 0.4, max(lons) + 0.4
+    vy0, vy1 = min(lats) - 0.35, max(lats) + 0.35
+    if sel is not None and sel.get("win_lon"):
+        vx0, vx1 = min(vx0, sel["win_lon"][0] - 0.05), max(vx1, sel["win_lon"][1] + 0.05)
+        vy0, vy1 = min(vy0, sel["win_lat"][0] - 0.05), max(vy1, sel["win_lat"][1] + 0.05)
+    vx0, vx1, vy0, vy1 = max(vx0, x0), min(vx1, x1), max(vy0, y0), min(vy1, y1)
+    aspect = (vy1 - vy0) / max(vx1 - vx0, 1e-9)
+    ax_w = 8.4
+    ax_h = ax_w * aspect
+    fig_h = ax_h + 3.0
+    fig = Figure(figsize=(10.0, fig_h), facecolor=FIG_BG)
+    ax = fig.add_axes([0.09, 2.2 / fig_h, ax_w / 10.0, ax_h / fig_h])
+    _geo_axes(ax, lon_step=0.5, lat_step=0.5)
+    bt_c = bt - 273.15
+    cmap = mpl.colormaps["gray_r"].with_extremes(bad=NODATA_BG)
+    im = ax.imshow(np.ma.masked_invalid(bt_c), cmap=cmap, vmin=BT_VMIN - 273.15, vmax=BT_VMAX - 273.15,
+                   origin=origin, extent=[x0, x1, y0, y1], interpolation="nearest", zorder=1)
+    has_iso = _iso_contour(ax, lon, lat, bt_c, level=ISO_K - 273.15, lw=1.3, color=ISO_PUBLIC)
+    _draw_basemap(ax, load_basemap((round(vx0, 1), round(vx1, 1), round(vy0, 1), round(vy1, 1))))
+
+    if sel is not None and sel.get("win_lon"):
+        (wx0, wx1), (wy0, wy1) = sel["win_lon"], sel["win_lat"]
+        col = CLASS_COLORS[sel["pred"]] if sel["valid"] else "#64748B"
+        for lw, c in ((6.0, "white"), (3.0, col)):
+            ax.add_patch(Rectangle((wx0, wy0), wx1 - wx0, wy1 - wy0, fill=False, edgecolor=c, lw=lw, zorder=8))
+    for w in cres["windows"]:
+        is_sel = w["name"] == selected
+        col = CLASS_COLORS[w["pred"]] if w["valid"] else "#94A3B8"
+        ax.plot(w["lon"], w["lat"], marker="o" if w["valid"] else "X", ms=15 if is_sel else 10.5, mfc=col,
+                mec=TXT_HI if is_sel else "white", mew=2.0 if is_sel else 1.6, zorder=10 if is_sel else 9)
+        if is_sel or w["name"] not in CITY_NO_LABEL:
+            dx, dy, ha, va = LABEL_POS.get(w["name"], (0.07, 0.035, "left", "bottom"))
+            t = ax.text(w["lon"] + dx, w["lat"] + dy, w["name"], fontsize=11.5 if is_sel else 9.5,
+                        fontweight=800 if is_sel else 600, color=TXT_HI, ha=ha, va=va, zorder=11)
+            _halo(t, 3.4)
+    ax.set_xlim(vx0, vx1)
+    ax.set_ylim(vy0, vy1)
+    _titles(ax, "Kondisi awan per kota · data arsip", wib_text(cres.get("dt_obj")))
+
+    cax = fig.add_axes([0.2, 1.42 / fig_h, 0.6, 0.17 / fig_h])
+    cb = _cbar(fig, im, cax, "Suhu puncak awan (°C): makin putih = makin dingin dan makin tinggi",
+               orientation="horizontal", extend="both")
+    if has_iso:
+        cb.ax.axvline(ISO_K - 273.15, color=ISO_PUBLIC, lw=1.8)
+    cb.ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: dec(v, 0)))
+    r_km = cres.get("radius_km", PS / 2 * 0.05 * 111)
+    handles = [Line2D([], [], marker="o", ls="none", mfc=CLASS_COLORS[k], mec="white", ms=11, label=PUBLIC_NAMES[k])
+               for k in range(4)]
+    handles.append(Patch(facecolor="none", edgecolor=TXT_HI, lw=2.2,
+                         label=f"Kawasan analisis {selected} (±{dec(2 * r_km, 0)} × {dec(2 * r_km, 0)} km)"))
+    if any(not w["valid"] for w in cres["windows"]):
+        handles.append(Line2D([], [], marker="X", ls="none", mfc="#94A3B8", mec="white", ms=10, label="Data tidak valid"))
+    if has_iso:
+        handles.append(Line2D([], [], color=ISO_PUBLIC, lw=1.8, label="Batas −38 °C (puncak sangat dingin)"))
+    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=2, frameon=False,
+               fontsize=10.5, labelcolor=TXT, handlelength=1.6, columnspacing=1.8)
+    return fig
+
+
 def make_tech_map(result) -> Figure:
-    """A: prediksi 4 kelas per patch; B: BT IR1 (K) + isoterm 235 K."""
+    """A (atas): prediksi 4 kelas per patch; B (bawah): BT IR1 (K) + isoterm 235 K.
+
+    Panel ditumpuk vertikal dan keterangan judul berada di baris kedua, sehingga
+    judul panel A dan B tidak bertumpuk pada lebar layar berapa pun.
+    """
     patch_map, proba_map, bt = result["patch_map"], result["proba_map"], result["bt_jb"]
     lat, lon = result["lat_jb"], result["lon_jb"]
     stats = result["stats"]
@@ -929,10 +936,14 @@ def make_tech_map(result) -> Figure:
     cw, ch = (px1 - px0) / max(n_cols, 1), (py1 - py0) / max(n_rows, 1)
 
     aspect = (lat_hi - lat_lo) / max(lon_hi - lon_lo, 1e-9)
-    fig_h = max(4.0, 4.5 * aspect + 2.1)
-    fig = Figure(figsize=(11.0, fig_h), facecolor=FIG_BG)
-    gs = fig.add_gridspec(1, 2, left=0.07, right=0.91, top=1 - 0.55 / fig_h, bottom=1.25 / fig_h, wspace=0.22)
-    ax1, ax2 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
+    fig_w, ax_w = 10.0, 8.2
+    ax_h = ax_w * aspect
+    top, gap, bottom = 0.8, 1.15, 1.45
+    fig_h = top + ax_h + gap + ax_h + bottom
+    left = 0.95 / fig_w
+    fig = Figure(figsize=(fig_w, fig_h), facecolor=FIG_BG)
+    ax1 = fig.add_axes([left, (bottom + ax_h + gap) / fig_h, ax_w / fig_w, ax_h / fig_h])
+    ax2 = fig.add_axes([left, bottom / fig_h, ax_w / fig_w, ax_h / fig_h])
     for ax in (ax1, ax2):
         _geo_axes(ax)
         _hatch_bg(ax, lon_lo, lon_hi, lat_lo, lat_hi)
@@ -953,12 +964,13 @@ def make_tech_map(result) -> Figure:
                     if k < 0:
                         continue
                     x = px0 + (ci + 0.5) * cw
-                    y = (py1 - (ri + 0.78) * ch) if origin == "upper" else (py0 + (ri + 0.22) * ch)
-                    ax1.text(x, y, f"{TECH_SHORT[k]}\n{dec(float(proba_map[ri, ci].max()), 3)}",
-                             ha="center", va="center", fontsize=10, fontweight=700,
-                             color=_text_on(CLASS_COLORS[k]), zorder=4, linespacing=1.3)
+                    y = (py1 - (ri + 0.5) * ch) if origin == "upper" else (py0 + (ri + 0.5) * ch)
+                    t = ax1.text(x, y, f"{TECH_SHORT[k]}\n{dec(float(proba_map[ri, ci].max()), 3)}",
+                                 ha="center", va="center", fontsize=11, fontweight=700,
+                                 color=_text_on(CLASS_COLORS[k]), zorder=7, linespacing=1.3)
+                    _halo(t, 3.0, color=CLASS_COLORS[k])
     _iso_contour(ax1, lon, lat, bt, lw=1.1, ls="dashed")
-    _tag(ax1, 0.015, 0.975,
+    _tag(ax1, 0.012, 0.965,
          f"Deep Conv {dec(stats['pct_3'])}% (n={stats['count_3']})\n"
          f"Konvektif (2+3) {dec(stats['pct_2'] + stats['pct_3'])}% · valid {stats['total_patches']}")
     _titles(ax1, "A   Prediksi kelas CNN per patch", stats["datetime"])
@@ -970,13 +982,13 @@ def make_tech_map(result) -> Figure:
     finite = bt[np.isfinite(bt)]
     if finite.size:
         frac = float((finite < ISO_K).mean() * 100)
-        _tag(ax2, 0.015, 0.975, f"BT min  {dec(float(finite.min()))} K\nBT maks {dec(float(finite.max()))} K\n"
+        _tag(ax2, 0.012, 0.965, f"BT min  {dec(float(finite.min()))} K\nBT maks {dec(float(finite.max()))} K\n"
                                 f"BT<235 K {dec(frac)}% piksel")
     else:
-        _tag(ax2, 0.015, 0.975, "Tidak ada piksel valid")
+        _tag(ax2, 0.012, 0.965, "Tidak ada piksel valid")
     if not has_iso:
-        _tag(ax2, 0.985, 0.03, "tidak ada piksel BT < 235 K", ha="right", va="bottom", size=9)
-    cax = ax2.inset_axes([1.03, 0.0, 0.03, 1.0])
+        _tag(ax2, 0.988, 0.035, "tidak ada piksel BT < 235 K", ha="right", va="bottom", size=9)
+    cax = ax2.inset_axes([1.02, 0.0, 0.025, 1.0])
     cb = _cbar(fig, im, cax, "Brightness Temperature IR1 (K)", extend="both")
     cb.ax.axhline(ISO_K, color=ISO_C, lw=1.4)
     cb.ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}"))
@@ -987,8 +999,7 @@ def make_tech_map(result) -> Figure:
 
     handles = [Patch(facecolor=CLASS_COLORS[k], edgecolor="none", label=f"{k}: {LABEL_NAMES[k]}") for k in range(4)]
     handles.append(Patch(facecolor=NODATA_BG, edgecolor=NODATA_HATCH, hatch="////", label="Tanpa data / dibuang / sisa tepi"))
-    iso = Line2D([], [], color=ISO_C, lw=1.5, label="Isoterm 235 K")
-    handles.append(iso)
+    handles.append(Line2D([], [], color=ISO_C, lw=1.5, label="Isoterm 235 K"))
     fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=3, frameon=False,
                fontsize=10.5, labelcolor=TXT, handlelength=1.5, handleheight=1.0, columnspacing=1.6)
     return fig
@@ -1126,52 +1137,81 @@ def make_scatter_figure(points: pd.DataFrame, thr_pct: int, title_note: str = ""
 
 
 def make_efficiency_figure() -> Figure:
-    """Akurasi test vs jumlah parameter (log) dengan IK 95% Wilson."""
+    """Akurasi data uji vs jumlah parameter (log). Multi-seed: rerata ± SD; lama: IK 95% Wilson."""
     best = best_arch() or "resnet50"
+    ev = current_eval()
     fig = Figure(figsize=(7.4, 4.4), facecolor=FIG_BG)
     ax = fig.add_subplot(111)
     _style_axes(ax)
     ax.set_xscale("log")
     accs = []
     for key, name in ARCH_DISPLAY.items():
-        sp = MODEL_SPECS[key]
-        if sp["accuracy"] is None:
-            continue
-        x, y = sp["params_m"], sp["accuracy"]
+        x = PARAMS_M[key]
+        if ev is not None:
+            if key not in ev["model"]:
+                continue
+            y = ev["model"][key]["metrik_rerata"]["akurasi"]
+            sd = ev["model"][key]["metrik_sd"].get("akurasi") or 0.0
+            lo, hi = y - sd, y + sd
+            f1 = ev["model"][key]["metrik_rerata"].get("f1_makro")
+        else:
+            sp = MODEL_SPECS[key]
+            y, f1 = sp["accuracy"], sp["f1"]
+            lo, hi = (v * 100 for v in wilson_ci(y / 100, TEST_N))
         is_best = key == best
         col = CLASS_COLORS[3] if is_best else CLASS_COLORS[0]
-        lo, hi = wilson_ci(y / 100, TEST_N)
-        accs += [lo * 100, hi * 100]
-        ax.errorbar(x, y, yerr=[[y - lo * 100], [hi * 100 - y]], fmt="none", ecolor=col,
-                    elinewidth=1.4, capsize=5, zorder=3)
+        accs += [lo, hi]
+        ax.errorbar(x, y, yerr=[[y - lo], [hi - y]], fmt="none", ecolor=col, elinewidth=1.4, capsize=5, zorder=3)
         ax.scatter([x], [y], s=120, color=col, edgecolors="white", linewidths=1.5, zorder=4)
-        f1 = f" · F1 {dec(sp['f1'], 2)}%" if sp["f1"] is not None else ""
-        # Label tengah (ResNet-50) di kiri titik agar tidak bertumpuk dengan VGG-16 pada akurasi yang sama.
+        f1_txt = f" · F1 makro {dec(f1, 1)}%" if f1 is not None else ""
         left = key == "resnet50"
-        t = ax.annotate(f"{name}{' (terpilih)' if is_best else ''}\nakurasi {dec(y, 2)}%{f1}", (x, y),
+        t = ax.annotate(f"{name}{' (terpilih)' if is_best else ''}\nakurasi {dec(y, 1)}%{f1_txt}", (x, y),
                         xytext=(-12 if left else 12, -6), textcoords="offset points", fontsize=9.5,
                         color=TXT_HI, fontweight=700 if is_best else 500, va="top",
                         ha="right" if left else "left", zorder=5)
         _halo(t, 3)
     if accs:
-        ax.set_ylim(min(accs) - 3, min(100, max(accs) + 3))
+        ax.set_ylim(min(accs) - 3, min(100.5, max(accs) + 3))
     ax.set_xlim(1.2, 500)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g} jt"))
     ax.xaxis.set_minor_formatter(NullFormatter())
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
     ax.set_xlabel("Jumlah parameter (juta, skala log)", fontsize=10)
-    ax.set_ylabel(f"Akurasi test (n = {TEST_N}) ± IK 95%", fontsize=10)
+    ax.set_ylabel(f"Akurasi data uji (n = {test_n()})" + (" · rerata ± SD" if ev else " ± IK 95%"), fontsize=10)
     fig.tight_layout()
+    return fig
+
+
+def make_cm_figure() -> Figure:
+    """Confusion matrix data uji, dijumlahkan atas semua seed (persen per baris)."""
+    ev = current_eval()
+    archs = [a for a in ARCH_DISPLAY if ev and a in ev["model"]]
+    best = best_arch()
+    fig = Figure(figsize=(3.9 * max(len(archs), 1) + 0.8, 4.4), facecolor=FIG_BG, layout="constrained")
+    axs = fig.subplots(1, max(len(archs), 1), squeeze=False)[0]
+    for j, (ax, a) in enumerate(zip(axs, archs)):
+        cm = np.asarray(ev["model"][a]["confusion_matrix_jumlah_5_seed"], dtype=float)
+        rs = cm.sum(axis=1, keepdims=True)
+        pct = np.divide(cm, rs, out=np.zeros_like(cm), where=rs > 0) * 100
+        ax.imshow(pct, cmap="Blues", vmin=0, vmax=100)
+        for i in range(4):
+            for k in range(4):
+                ax.text(k, i, f"{dec(pct[i, k], 0)}%\n({int(cm[i, k])})", ha="center", va="center", fontsize=8.5,
+                        color="white" if pct[i, k] > 60 else TXT_HI)
+        ax.set_xticks(range(4), [TECH_SHORT[k] for k in range(4)], rotation=30, ha="right", fontsize=8.5)
+        ax.set_yticks(range(4), [TECH_SHORT[k] for k in range(4)] if j == 0 else [], fontsize=8.5)
+        ax.set_xlabel("Prediksi", fontsize=9.5)
+        _titles(ax, ARCH_DISPLAY[a], "model terpilih" if a == best else "pembanding")
+    axs[0].set_ylabel("Label proksi (BT median)", fontsize=9.5)
     return fig
 
 
 @st.cache_data(show_spinner=False, max_entries=96)
 def cached_png(kind: str, rkey: tuple, _result: dict | None = None, extra: tuple = ()) -> bytes:
     """Render figure sekali per (jenis, hasil, parameter) — menu berpindah tanpa render ulang."""
-    if kind == "public_map":
-        fig = make_public_map(_result)
-    elif kind == "public_bt":
-        fig = make_public_bt(_result)
+    if kind == "city_map":
+        (selected,) = extra
+        fig = make_city_map(_result, selected)
     elif kind == "tech_map":
         fig = make_tech_map(_result)
     elif kind == "gradcam":
@@ -1187,6 +1227,8 @@ def cached_png(kind: str, rkey: tuple, _result: dict | None = None, extra: tuple
         fig = make_scatter_figure(pts, thr)
     elif kind == "efficiency":
         fig = make_efficiency_figure()
+    elif kind == "cm":
+        fig = make_cm_figure()
     else:
         raise ValueError(kind)
     return png_bytes(fig)
@@ -1201,10 +1243,8 @@ def build_hero() -> str:
       <div>
         <div class='hero-kicker'>Prototipe Penelitian · Arsip Citra Satelit Himawari-9</div>
         <div class='hero-title'>Pemantauan Kondisi Awan Jawa Barat</div>
-        <div class='hero-sub'>Melihat sebaran awan konvektif (awan yang tumbuh menjulang, termasuk Cumulonimbus)
-          dari citra satelit cuaca, dibantu kecerdasan buatan.</div>
+        <div class='hero-sub'>Kondisi awan di sekitar kota-kota Jawa Barat dari arsip citra satelit, dibantu kecerdasan buatan.</div>
       </div>
-      <div class='hero-side'>{escape(SENSOR_TAG)}<br>{escape(ATTRIBUTION)}</div>
     </div>""")
 
 
@@ -1218,70 +1258,8 @@ def build_disclaimer() -> str:
     </div>""")
 
 
-def build_summary(result, zones, sample) -> str:
-    when = wib_text(result.get("dt_obj"))
-    parts = []
-    for z in zones:
-        if z["available"]:
-            parts.append(f"<b>{z['title']}</b> tampak <b>{escape(PUBLIC_NAMES[z['dom']])}</b>")
-        else:
-            parts.append(f"<b>{z['title']}</b> tidak memiliki data valid")
-    sentence = "; ".join(parts) if parts else "tidak ada zona yang dapat dianalisis"
-    any_cb = any(z["available"] and z["dom"] == 3 for z in zones)
-    extra = ""
-    if any_cb:
-        extra = ("<div class='note' style='font-size:.98rem;color:#334155;'>Awan konvektif tebal umumnya dapat "
-                 "disertai hujan deras, petir, dan angin kencang di sekitarnya. Karena data ini adalah arsip, "
-                 "gunakan informasi resmi BMKG untuk kondisi saat ini.</div>")
-    ket = (f"<div class='note' style='font-size:.98rem;'><b>Tentang kejadian ini:</b> {escape(sample['keterangan'])}</div>"
-           if sample and sample.get("keterangan") else "")
-    season = season_text(result["stats"]["season"]) if result.get("dt_obj") else ""
-    body = (f"<div class='summary'>Pada <b>{escape(when)}</b>{f' ({season})' if season else ''}, "
-            f"citra satelit Himawari-9 menunjukkan {sentence}.</div>{ket}{extra}")
-    return card("Ringkasan kondisi awan", body, kicker="Hasil pemantauan")
-
-
-def build_zone_card(z) -> str:
-    x0, x1, _, _ = z["ext"]
-    area = f"Bujur {dec(x0, 2)}–{dec(x1, 2)}°BT"
-    jabar = [pl for pl in z["places"] if pl[3] == "Jawa Barat"]
-    places = places_text(z["places"]) or "—"
-    note = ""
-    if z["places"] and not jabar:
-        note = ("<div class='note'>Zona ini berada di tepi barat kotak analisis dan sebagian besar mencakup "
-                "wilayah Banten serta Selat Sunda, bukan wilayah Provinsi Jawa Barat.</div>")
-    if not z["available"]:
-        body = (f"<div class='zone-name'>{z['title']}</div><div class='zone-area'>{area}</div>"
-                f"<div class='zone-desc' style='margin-top:14px;'>Data citra pada zona ini tidak valid "
-                f"(piksel kosong atau di luar rentang suhu wajar), sehingga tidak dianalisis.</div>"
-                f"<div class='places'>Mencakup sekitar — {places}</div>{note}")
-        return card("", body, cls="zone", style="--c:#94A3B8;")
-    k = z["dom"]
-    col = CLASS_COLORS[k]
-    bt = z["bt_median"]
-    conf = z["conf"] * 100
-    mix = ""
-    if z["n"] > 1:
-        mix = " · ".join(f"{PUBLIC_SHORT[c]} {z['counts'][c]}" for c in range(4) if z["counts"][c])
-        mix = f"<div class='note'>Komposisi {z['n']} kotak analisis: {mix}</div>"
-    body = H(f"""
-      <div class='zone-name'>{z['title']}</div>
-      <div class='zone-area'>{area}</div>
-      <div class='zone-status'><span class='zone-icon'>{CLASS_ICON[k]}</span>
-        <span class='zone-label'><span class='zone-chip'></span>{escape(PUBLIC_NAMES[k])}</span></div>
-      <div class='zone-desc'>{escape(CLASS_DESC[k])}</div>
-      <div class='facts'>
-        <div class='fact'><div class='k'>Suhu puncak awan (nilai tengah)</div>
-          <div class='v'>{dec(k_to_c(bt), 0)} °C</div><div class='s'>{dec(bt, 1)} K</div></div>
-        <div class='fact'><div class='k'>Keyakinan model</div>
-          <div class='v'>{dec(conf, 0)}%</div><div class='meter'><i style='width:{conf:.0f}%;'></i></div></div>
-      </div>
-      {mix}
-      <div class='places'>Mencakup sekitar — {places}</div>{note}""")
-    return card("", body, cls="zone", style=f"--c:{col};")
-
-
 def build_class_legend() -> str:
+    """Isi expander 'Pelajari Arti 4 Kategori Awan' (tanpa satuan Kelvin)."""
     items = []
     for k in range(4):
         items.append(
@@ -1289,38 +1267,170 @@ def build_class_legend() -> str:
             f"<div class='t'>{escape(PUBLIC_NAMES[k])}</div>"
             f"<div class='r'>Suhu puncak awan {CLASS_RANGE_C[k]}</div>"
             f"<div class='d'>{escape(CLASS_DESC[k])}</div></div>")
-    return card("Arti setiap kategori awan", f"<div class='legend-grid'>{''.join(items)}</div>"
-                "<div class='note'>Satelit mengukur suhu di puncak awan. Makin tinggi awan tumbuh, makin dingin "
-                "puncaknya — karena itu suhu yang sangat rendah menjadi ciri awan konvektif tebal.</div>",
-                kicker="Panduan membaca")
+    return H(f"<div class='legend-grid'>{''.join(items)}</div>"
+             "<div class='note'>Satelit mengukur suhu di puncak awan. Makin tinggi awan tumbuh, makin dingin "
+             "puncaknya. Karena itu puncak awan yang sangat dingin menandakan awan yang tumbuh sangat tinggi, "
+             "yang berpotensi menghasilkan hujan lebat. Kategori ditentukan untuk kawasan selebar ±178 km, "
+             "bukan untuk satu awan atau satu titik.</div>")
 
 
-def public_report(result, zones, sample) -> str:
-    when = wib_text(result.get("dt_obj"))
+def build_archive_banner(dt_obj, sample=None) -> str:
+    """Banner menonjol: data arsip, bukan kondisi saat ini, bukan peringatan dini BMKG."""
+    when = wib_text(dt_obj, with_day=False) if dt_obj else "yang tidak diketahui"
+    ket = ""
+    if sample and sample.get("keterangan"):
+        ket = f"<div class='ab-sub'><b>Tentang kejadian ini:</b> {escape(sample['keterangan'])}</div>"
+    return H(f"""
+    <div class='archive-banner' role='note'>
+      <div class='ab-icon'>🗓️</div>
+      <div>
+        <div class='ab-main'>Data arsip pengamatan tanggal {escape(when)}, bukan kondisi cuaca saat ini
+          (bukan peringatan dini resmi BMKG).</div>
+        <div class='ab-sub'>Untuk kondisi dan peringatan cuaca terkini, buka bmkg.go.id atau aplikasi Info BMKG.</div>
+        {ket}
+      </div>
+    </div>""")
+
+
+def build_city_card(w, radius_km: float, dt_obj=None) -> str:
+    """Kartu utama kota bergaya aplikasi cuaca: ikon, suhu °C besar, kategori awam.
+
+    Tanpa Kelvin dan tanpa keyakinan model (keduanya ada di expander 'Lihat Detail Teknis').
+    """
+    name = escape(w["name"])
+    sub = f"{escape(w['prov'])} · kawasan radius ±{dec(radius_km, 0)} km di sekeliling pusat kota"
+    when = escape(wib_text(dt_obj, with_day=False)) if dt_obj else "waktu tidak diketahui"
+    if not w["valid"]:
+        return H(f"""
+        <div class='wx' style='--c:#94A3B8; --bg:{rgba("#94A3B8", 0.12)};'>
+          <div class='wx-top'><div><div class='city-name'>{name}</div><div class='wx-sub'>{sub}</div></div>
+            <div class='wx-icon'>⚪</div></div>
+          <div class='wx-desc' style='margin-top:14px;'>Data citra di sekitar {name} pada waktu ini tidak lengkap atau
+            tidak valid, sehingga tidak dianalisis. Silakan pilih waktu atau kota lain.</div>
+          <div class='wx-note'>{escape(w.get('reason') or '')}</div>
+        </div>""")
+    k = int(w["pred"])
+    col = CLASS_COLORS[k]
+    if w.get("bt_local") is not None:
+        temp = f"{dec(k_to_c(w['bt_local']), 0)}°C"
+        tl = f"suhu puncak awan<br>di atas <b>{name}</b> · {escape(temp_phrase(w['bt_local']).split(':')[0])}"
+    else:
+        temp, tl = "–", "suhu di titik kota tidak tersedia"
+    beda = ""
+    if w.get("bt_local") is not None and proxy_label(w["bt_local"]) != k:
+        arah = "lebih dingin" if proxy_label(w["bt_local"]) > k else "lebih hangat"
+        beda = (f"<div class='wx-note'>Tepat di atas {name}, puncak awannya {arah} daripada kawasan sekitarnya. "
+                "Kategori di atas mengikuti kondisi kawasan secara keseluruhan.</div>")
+    return H(f"""
+    <div class='wx' style='--c:{col}; --bg:{rgba(col, 0.13)};'>
+      <div class='wx-top'>
+        <div><div class='city-name'>{name}</div><div class='wx-sub'>{sub}</div></div>
+        <div class='wx-icon'>{CLASS_ICON[k]}</div>
+      </div>
+      <div class='wx-main'><div class='wx-temp'>{temp}</div><div class='wx-tl'>{tl}</div></div>
+      <div class='wx-cat'><i></i>{escape(PUBLIC_NAMES[k])}</div>
+      <div class='wx-desc'>{escape(CLASS_BRIEF[k])}</div>
+      <div class='wx-meta'>
+        <span>Kawasan sekitar umumnya <b>{dec(k_to_c(w['bt_median']), 0)} °C</b></span>
+        <span>Data arsip <b>{when}</b></span>
+      </div>
+      {beda}
+      <div class='wx-note'>Kategori menggambarkan kondisi awan secara umum dalam radius ±{dec(radius_km, 0)} km dari pusat
+        {name}, bukan cuaca tepat di titik kota.</div>
+    </div>""")
+
+
+def build_legend_row(cres) -> str:
+    """Ringkasan jumlah kota per kategori — sekaligus legenda ikon untuk daftar kota."""
+    n = {k: sum(1 for w in cres["windows"] if w["valid"] and int(w["pred"]) == k) for k in range(4)}
+    bad = sum(1 for w in cres["windows"] if not w["valid"])
+    parts = [f"<span>{CLASS_ICON[k]} {escape(PUBLIC_NAMES[k])}: <b>{n[k]} kota</b></span>" for k in (3, 2, 1, 0)]
+    if bad:
+        parts.append(f"<span>⚪ Data tidak valid: <b>{bad} kota</b></span>")
+    return f"<div class='legend-row'>{''.join(parts)}</div>"
+
+
+def city_pill_label(w) -> str:
+    return f"{CLASS_ICON[int(w['pred'])] if w['valid'] else '⚪'} {w['name']}"
+
+
+def _pill_ke_kota() -> None:
+    """Pil kota diketuk → samakan pilihan kota (kotak pencarian ikut berubah)."""
+    v = st.session_state.get("public_city_pills")
+    if v:
+        st.session_state["public_city"] = v
+
+
+def build_city_tech(w, cres, arch: str) -> str:
+    """Isi expander 'Lihat Detail Teknis': Kelvin, keyakinan, koordinat, ukuran jendela."""
+    r = cres.get("radius_km", PS / 2 * 0.05 * 111)
+    rows = [("Koordinat pusat kota", f"{lat_str(w['lat'], 3)}, {lon_str(w['lon'], 3)}"),
+            ("Jendela analisis (sliding window)",
+             f"{PS}×{PS} piksel ≈ {dec(2 * r, 0)} × {dec(2 * r, 0)} km (radius ±{dec(r, 0)} km), berpusat di piksel terdekat kota")]
+    if w.get("win_lat"):
+        (s, n), (wb, eb) = w["win_lat"], w["win_lon"]
+        rows.append(("Batas jendela", f"{lat_str(n, 2)} – {lat_str(s, 2)} · {lon_str(wb, 2)} – {lon_str(eb, 2)}"))
+    if w.get("bt_local") is not None:
+        rows.append(("Suhu kecerahan di titik kota", f"{dec(w['bt_local'], 1)} K ({dec(k_to_c(w['bt_local']), 1)} °C)"))
+    if w["valid"]:
+        k, px = int(w["pred"]), proxy_label(w["bt_median"])
+        rows += [
+            ("BT median / minimum jendela", f"{dec(w['bt_median'], 1)} K / {dec(w['bt_min'], 1)} K"),
+            ("Kelas CNN", f"{k}: {escape(LABEL_NAMES[k])}"),
+            ("Keyakinan model (softmax)", fmt_pct(w["confidence"] * 100, 1)),
+            ("Probabilitas per kelas", " · ".join(f"{i}: {dec(p * 100, 1)}%" for i, p in enumerate(w["proba"]))),
+            ("Label proksi aturan ambang (BT median)",
+             f"{px}: {escape(LABEL_NAMES[px])} — {'sama dengan' if px == k else '<b>berbeda dari</b>'} kelas CNN"),
+        ]
+    else:
+        rows.append(("Status", escape(w.get("reason") or "tidak valid")))
+    rows += [("Model", escape(ARCH_DISPLAY.get(arch, arch))), ("Waktu citra (UTC)", escape(cres.get("datetime", "-"))),
+             ("Berkas", escape(cres.get("filename", "-")))]
+    notes = ("<div class='note'>Jendela berpusat di kota dipakai khusus untuk tampilan masyarakat. Jendela ini "
+             f"<b>tidak termasuk</b> {fmt_int(DATASET_N)} patch evaluasi model; metrik akurasi di naskah dan di Mode "
+             "Eksplorasi Teknis berasal dari evaluasi baku pada kisi tetap. Pembacaan grid NetCDF diperlebar "
+             "melampaui crop data latih agar jendela kota di tepi wilayah tetap utuh.</div>")
+    if not w.get("in_train_area", True):
+        notes += ("<div class='note'>Pusat kota ini berada di luar wilayah yang tercakup patch data latih "
+                  "(±104,8–108,0° BT; 5,83–7,43° LS). Model tetap diterapkan karena sensor dan rentang suhunya sama, "
+                  "tetapi kinerjanya di lokasi ini belum diuji.</div>")
+    return stat_rows(rows) + notes
+
+
+def public_report(cres, selected: str, sample) -> str:
+    when = wib_text(cres.get("dt_obj"))
+    w = next(x for x in cres["windows"] if x["name"] == selected)
+    r = cres.get("radius_km", 89)
     lines = [
-        "# Ringkasan Pemantauan Kondisi Awan — Jawa Barat",
+        f"# Ringkasan Pemantauan Kondisi Awan — {selected}",
+        "",
+        f"Data arsip pengamatan tanggal {wib_text(cres.get('dt_obj'), with_day=False)}, bukan kondisi cuaca saat ini "
+        "(bukan peringatan dini resmi BMKG).",
         "",
         f"Waktu citra   : {when}",
-        f"Musim         : {season_text(result['stats']['season'])}",
+        f"Musim         : {season_text(cres.get('season'))}",
         f"Sumber data   : {SENSOR_TAG} (arsip)",
-        f"Berkas        : {result.get('filename', '-')}",
+        f"Berkas        : {cres.get('filename', '-')}",
     ]
     if sample and sample.get("keterangan"):
         lines.append(f"Keterangan    : {sample['keterangan']}")
-    lines += ["", "## Kondisi per zona"]
-    for z in zones:
-        x0, x1, _, _ = z["ext"]
-        cities = ", ".join(pl[0] for pl in z["places"]) or "-"
-        if z["available"]:
-            lines.append(f"- {z['title']} (bujur {x0:.2f}–{x1:.2f}°BT; sekitar {cities}): "
-                         f"{PUBLIC_NAMES[z['dom']]} — suhu puncak awan ± {k_to_c(z['bt_median']):.0f} °C, "
-                         f"keyakinan model {z['conf'] * 100:.0f}%")
-        else:
-            lines.append(f"- {z['title']} (bujur {x0:.2f}–{x1:.2f}°BT): data tidak valid")
-    unc = uncovered_places(result)
-    if unc:
-        lines += ["", "Wilayah di dalam kotak citra yang belum tercakup kisi analisis: "
-                  + ", ".join(pl[0] for pl in unc) + "."]
+    lines += ["", f"## {selected} ({w['prov']})"]
+    if w["valid"]:
+        lines += [f"- Kategori: {PUBLIC_NAMES[int(w['pred'])]}"]
+        if w.get("bt_local") is not None:
+            lines.append(f"- Suhu puncak awan di atas kota: {k_to_c(w['bt_local']):.0f} °C ({temp_phrase(w['bt_local'])})")
+        lines += [f"- Suhu puncak awan umum di kawasan sekitar: {k_to_c(w['bt_median']):.0f} °C",
+                  f"- Cakupan: kawasan ±{2 * r:.0f} × {2 * r:.0f} km yang berpusat di {selected}, bukan cuaca tepat di titik kota."]
+    else:
+        lines.append(f"- Data tidak valid: {w.get('reason', '')}")
+    lines += ["", "## Kota lain pada waktu yang sama"]
+    for k in (3, 2, 1, 0):
+        names = [x["name"] for x in cres["windows"] if x["valid"] and int(x["pred"]) == k]
+        if names:
+            lines.append(f"- {PUBLIC_NAMES[k]}: {', '.join(sorted(names))}")
+    bad = [x["name"] for x in cres["windows"] if not x["valid"]]
+    if bad:
+        lines.append(f"- Data tidak valid: {', '.join(sorted(bad))}")
     lines += ["", "## Arti kategori"]
     lines += [f"- {PUBLIC_NAMES[k]} ({CLASS_RANGE_C[k]}): {CLASS_DESC[k]}" for k in range(4)]
     lines += [
@@ -1434,8 +1544,7 @@ def _cellbar(v, is_top=False, best_row=False):
             f"<span class='v'>{fmt_pct(v, 2)}{mark}</span></div>")
 
 
-def build_comparison_table() -> str:
-    best = best_arch() or "resnet50"
+def _legacy_comparison_table(best: str) -> str:
     tops = {m: max(sp[m] for sp in MODEL_SPECS.values() if sp[m] is not None)
             for m in ("accuracy", "precision", "recall", "f1")}
     rows = []
@@ -1463,12 +1572,58 @@ def build_comparison_table() -> str:
         "<th>Precision (macro)</th><th>Recall (macro)</th><th>F1 (macro)</th><th>Parameter</th>"
         "<th>IK 95% akurasi</th><th>Checkpoint</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
-        f"<div class='note'>▲ = nilai tertinggi per metrik (seri ditandai semua). Test set n = {TEST_N} patch dari "
-        f"dataset {fmt_int(DATASET_N)} patch; IK 95% = interval Wilson. Recall kelas Deep Convection model terpilih "
-        f"{dec(RECALL_DC_BEST, 2)}%. Model terpilih dibaca dari <code>models/best_arch.txt</code>. Selisih beberapa "
-        "poin persen pada n = 144 belum tentu bermakna secara statistik; uji McNemar dianjurkan untuk perbandingan berpasangan.</div>")
+        "<div class='note'><b>Angka lama (satu run, split per timestamp) sebelum revisi.</b> Salin "
+        "<code>hasil_evaluasi.json</code> dari folder <code>hasil_revisi_v3/deploy/</code> (notebook Tahap 1) ke "
+        "<code>models/</code> agar tabel ini menampilkan rerata ± SD lima seed dengan split per hari.</div>")
     return card("Evaluasi komparatif arsitektur transfer learning", table,
-                kicker="Model benchmark", meta="metrik test set dari notebook training")
+                kicker="Model benchmark", meta="metrik lama — perlu diperbarui")
+
+
+def build_comparison_table() -> str:
+    best = best_arch() or "resnet50"
+    ev = current_eval()
+    if ev is None:
+        return _legacy_comparison_table(best)
+    cols = [("akurasi", "Akurasi", 1, True), ("f1_makro", "F1 makro", 1, True),
+            ("recall_3", "Recall Deep Conv.", 1, True), ("presisi_3", "Presisi Deep Conv.", 1, True),
+            ("kappa", "Kappa", 3, False)]
+    models_ = ev["model"]
+    tops = {m: max((models_[a]["metrik_rerata"].get(m) or -1) for a in models_) for m, _, _, _ in cols}
+    rows = []
+    for key, name in ARCH_DISPLAY.items():
+        if key not in models_:
+            continue
+        mr, ms = models_[key]["metrik_rerata"], models_[key]["metrik_sd"]
+        is_best = key == best
+
+        def cell(m, d, pct):
+            v, s = mr.get(m), ms.get(m)
+            if v is None:
+                return "<span class='dim'>—</span>"
+            txt = dec(v, d) + ("%" if pct else "")
+            if s is not None:
+                txt += f" <span class='dim'>± {dec(s, d)}</span>"
+            if abs(v - tops[m]) < 1e-9:
+                txt += "<span class='top'>▲</span>"
+            return txt
+
+        cells = "".join(f"<td class='n'>{cell(m, d, p)}</td>" for m, _, d, p in cols)
+        badge = "<span class='badge'>Terpilih</span>" if is_best else ""
+        ckpt = "<span class='ok'>✓ tersedia</span>" if ckpt_exists(key) else "<span class='dim'>✗ belum ada</span>"
+        rows.append(f"<tr class='{'best' if is_best else ''}'><td><b>{name}</b>{badge}</td>{cells}"
+                    f"<td class='n'>{dec(PARAMS_M[key], 1)} jt</td><td class='n'>{ckpt}</td></tr>")
+    head = "".join(f"<th>{lab}</th>" for _, lab, _, _ in cols)
+    n_seed = len(next(iter(models_.values())).get("confusion_matrix_per_seed", {})) or "beberapa"
+    table = (f"<div class='tscroll'><table class='dtable'><thead><tr><th>Arsitektur</th>{head}<th>Parameter</th>"
+             f"<th>Checkpoint</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+    note = (f"<div class='note'>Rerata ± SD atas {n_seed} seed pelatihan pada data uji yang sama (n = {ev['n_uji']} "
+            f"patch, split per hari dari dataset {fmt_int(DATASET_N)} patch). ▲ = rerata tertinggi. Model terpilih: "
+            f"{escape(ARCH_DISPLAY.get(ev.get('arsitektur_terpilih'), str(ev.get('arsitektur_terpilih'))))} "
+            f"(seed wakil {ev.get('seed_wakil')}), dipilih dengan kriteria (F1 makro + Recall Deep Conv.)/2 pada data "
+            "validasi. Selisih rerata yang lebih kecil daripada SD-nya tidak dapat dianggap bermakna; uji McNemar "
+            "per seed dilaporkan di naskah Bab IV.</div>")
+    return card("Evaluasi komparatif arsitektur transfer learning", table + note, kicker="Model benchmark",
+                meta=f"sumber: models/hasil_evaluasi.json · {escape(str(ev.get('dibuat', ''))[:10])}")
 
 
 def build_spec_panel() -> str:
@@ -1482,6 +1637,7 @@ def build_spec_panel() -> str:
         ("Domain lintang", f"{dec(abs(fc3.LAT_MIN), 2)}–{dec(abs(fc3.LAT_MAX), 2)}°LS", None),
         ("Domain bujur", f"{dec(fc3.LON_MIN, 2)}–{dec(fc3.LON_MAX, 2)}°BT", None),
         ("Batas zona", "106,4°BT", "barat < · timur ≥"),
+        ("Jendela kota", f"{PS}×{PS} px", "Mode Masyarakat · radius ±89 km"),
         ("Musim hujan", "Okt–Mar", "selain itu kemarau"),
         ("Device", escape(str(fc3.device).upper()), None),
     ]) + (f"<div class='tile' style='margin-top:10px;'><div class='k'>Kelas & label proksi</div>"
@@ -1506,7 +1662,7 @@ def patches_dataframe(result) -> pd.DataFrame:
 def tech_report(result, arch, thr) -> str:
     s = result["stats"]
     lines = [
-        "# Laporan Teknis Deteksi Awan Konvektif (Himawari-9 IR1)",
+        "# Laporan Teknis Klasifikasi Awan (Himawari-9 IR1)",
         f"- Berkas        : {result['filename']}",
         f"- Waktu         : {s['datetime']}  (musim: {s['season']})",
         f"- Sensor        : {SENSOR_TAG}",
@@ -1561,60 +1717,81 @@ def render_public() -> None:
     if st.session_state.get("public_sample") not in names:
         st.session_state["public_sample"] = names[default_sample_index(samples)]
     by_name = {s["name"]: s for s in samples}
-    st.selectbox("Pilih waktu / kejadian cuaca yang ingin dilihat", names, key="public_sample",
-                 format_func=lambda n: by_name[n]["label"],
-                 help="Daftar ini berisi citra satelit arsip yang telah disiapkan peneliti.")
-    sample = by_name[st.session_state["public_sample"]]
+    kota = sorted(fc3.KOTA, key=lambda c: (c[3] != "Jawa Barat", c[0]))
+    city_names = [c[0] for c in kota]
+    prov = {c[0]: c[3] for c in kota}
+    if st.session_state.get("public_city") not in city_names:
+        st.session_state["public_city"] = DEFAULT_CITY if DEFAULT_CITY in city_names else city_names[0]
 
-    with st.spinner("Membaca citra satelit dan menganalisis awan …"):
-        result = run_safe(sample["path"], sample["key"], arch, DEFAULT_THRESHOLD)
-    if "error" in result:
-        show_setup_problem("Citra ini tidak dapat dianalisis. Silakan pilih waktu lain.",
-                           escape(result["error"]))
-        return
-    # Auto-load: hasil disimpan di session_state agar langsung tersedia tanpa tombol.
-    st.session_state["public_result"] = result
-    rkey = (sample["key"], arch, DEFAULT_THRESHOLD)
-    zones = zone_summaries(result)
-
-    md(build_summary(result, zones, sample))
-    if zones:
-        cols = st.columns(len(zones))
-        for col, z in zip(cols, zones):
-            with col:
-                md(build_zone_card(z))
-
-    unc = uncovered_places(result)
-    unc_note = ""
-    if unc:
-        unc_note = (" Wilayah bergaris miring belum dianalisis model karena berada di sisa tepi kisi "
-                    f"(antara lain {escape(', '.join(pl[0] for pl in unc))}).")
-    map_png = cached_png("public_map", rkey, result)
-    md(card("Peta kondisi awan", img_html(map_png, "Peta kondisi awan per zona Jawa Barat")
-            + "<div class='note'><b>Cara membaca:</b> setiap kotak berwarna adalah satu area analisis "
-              f"(±{dec(PS * 0.05 * 111, 0)} × {dec(PS * 0.05 * 111, 0)} km) yang diberi satu kategori oleh model. "
-              "Kategori berlaku untuk seluruh kotak, bukan untuk titik kota tertentu. Titik hitam adalah kota "
-              f"sebagai patokan lokasi.{unc_note}</div>",
-            kicker="Peta", meta=escape(wib_text(result.get("dt_obj")))))
-
-    bt_png = cached_png("public_bt", rkey, result)
-    md(card("Citra satelit: suhu puncak awan", img_html(bt_png, "Citra suhu puncak awan")
-            + "<div class='note'>Warna biru tua menunjukkan puncak awan yang sangat dingin dan tinggi. "
-              "Garis hitam tebal menandai batas −38 °C, ambang yang lazim dipakai untuk mengenali puncak "
-              "awan konvektif tebal. Kotak bergaris putus adalah area analisis model.</div>",
-            kicker="Data satelit"))
-
-    md(build_class_legend())
-
-    c1, c2 = st.columns(2)
+    c1, c2 = st.columns([3, 2])
     with c1:
-        st.download_button("⤓  Unduh ringkasan (teks)", public_report(result, zones, sample).encode("utf-8"),
-                           file_name=f"ringkasan_awan_{Path(sample['name']).stem}.md", mime="text/markdown",
-                           **STRETCH)
+        st.selectbox("Waktu pengamatan (arsip)", names, key="public_sample",
+                     format_func=lambda n: by_name[n]["label"],
+                     help="Daftar ini berisi citra satelit arsip yang telah disiapkan peneliti.")
     with c2:
-        st.download_button("⤓  Unduh peta (gambar PNG)", map_png,
-                           file_name=f"peta_awan_{Path(sample['name']).stem}.png", mime="image/png", **STRETCH)
+        st.selectbox("Cari kabupaten/kota", city_names, key="public_city",
+                     format_func=lambda n: f"{n} ({prov[n]})",
+                     help="Bisa juga dengan mengetuk nama kota pada daftar di bawah.")
+    sample = by_name[st.session_state["public_sample"]]
+    city = st.session_state["public_city"]
 
+    with st.spinner("Membaca citra satelit dan menganalisis awan di sekitar kota …"):
+        cres = run_city_safe(sample["path"], sample["key"], arch)
+    if "error" in cres:
+        show_setup_problem("Citra ini tidak dapat dianalisis. Silakan pilih waktu lain.", escape(cres["error"]))
+        return
+    st.session_state["public_result"] = cres
+    wmap = {w["name"]: w for w in cres["windows"]}
+    w = wmap[city]
+    r_km = cres.get("radius_km", PS / 2 * 0.05 * 111)
+
+    md(build_archive_banner(cres.get("dt_obj"), sample))
+
+    # Daftar kota bergaya aplikasi cuaca: ikon kategori per kota, ketuk untuk melihat detail.
+    md(build_legend_row(cres))
+    st.session_state["public_city_pills"] = city
+    pills = getattr(st, "pills", None)
+    if pills is not None:
+        pills("Semua kota · ketuk untuk melihat detail", city_names, key="public_city_pills",
+              format_func=lambda n: city_pill_label(wmap[n]), on_change=_pill_ke_kota)
+    else:  # Streamlit lama tanpa st.pills
+        st.radio("Semua kota · ketuk untuk melihat detail", city_names, key="public_city_pills", horizontal=True,
+                 format_func=lambda n: city_pill_label(wmap[n]), on_change=_pill_ke_kota)
+
+    md(build_city_card(w, r_km, cres.get("dt_obj")))
+
+    rkey = (sample["key"], arch)
+    map_png = cached_png("city_map", rkey, cres, (city,))
+    md(card("Di mana awannya?", img_html(map_png, f"Peta kondisi awan per kota, kawasan analisis {city}")
+            + "<div class='note'><b>Cara membaca:</b> gambar latar adalah citra satelit inframerah; makin putih, "
+              "makin dingin dan makin tinggi puncak awannya. Titik berwarna adalah kota beserta kategorinya. Kotak "
+              f"bergaris adalah kawasan radius ±{dec(r_km, 0)} km yang dianalisis untuk {escape(city)}.</div>",
+            kicker="Peta", meta=escape(wib_text(cres.get("dt_obj")))))
+
+    with st.expander("Lihat Detail Teknis"):
+        md(build_city_tech(w, cres, arch))
+    with st.expander("Pelajari Arti 4 Kategori Awan"):
+        md(build_class_legend())
+
+    d1, d2 = st.columns(2)
+    stem = f"{Path(sample['name']).stem}_{city.lower().replace(' ', '_')}"
+    with d1:
+        st.download_button("⤓  Unduh ringkasan (teks)", public_report(cres, city, sample).encode("utf-8"),
+                           file_name=f"ringkasan_awan_{stem}.md", mime="text/markdown", **STRETCH)
+    with d2:
+        st.download_button("⤓  Unduh peta (gambar PNG)", map_png,
+                           file_name=f"peta_awan_{stem}.png", mime="image/png", **STRETCH)
+
+    ev = current_eval()
+    best = best_arch() or "resnet50"
+    if ev and best in ev["model"]:
+        acc_txt = (f"Pada pengujian baku dengan {ev['n_uji']} contoh kawasan, model yang dipakai di sini "
+                   f"mengelompokkan rata-rata {dec(ev['model'][best]['metrik_rerata']['akurasi'], 1)}% contoh ke "
+                   "kategori yang sama dengan label rujukan (rerata lima kali pelatihan ulang).")
+    else:
+        acc_txt = (f"Pada pengujian dengan {TEST_N} contoh kawasan, model terbaik mengelompokkan "
+                   f"{dec(MODEL_SPECS.get(best, MODEL_SPECS['resnet50'])['accuracy'], 1)}% contoh ke kategori yang sama "
+                   "dengan label rujukan.")
     with st.expander("❓ Pertanyaan umum"):
         md(H(f"""
         <div class='zone-desc'><b>Apakah ini peringatan dini cuaca?</b><br>
@@ -1623,15 +1800,14 @@ def render_public() -> None:
         <div class='zone-desc'><b>Dari mana datanya?</b><br>
         Dari satelit cuaca Himawari-9 milik Jepang, kanal inframerah 10,4 μm, yang mengukur suhu puncak awan.
         Data diproses ulang dari arsip, sehingga bukan kondisi saat ini.</div>
+        <div class='zone-desc'><b>Mengapa kota yang berdekatan sering sama kategorinya?</b><br>
+        Model membaca citra dalam kotak 32 × 32 piksel; satu piksel citra berukuran sekitar 5,5 km. Kotak itu
+        diletakkan dengan kota di tengahnya, sehingga hasilnya menggambarkan kondisi awan dalam radius
+        ±{dec(r_km, 0)} km dari pusat kota. Kotak kota-kota yang berdekatan sebagian besar saling menumpuk.</div>
         <div class='zone-desc'><b>Seberapa tepat hasilnya?</b><br>
-        Pada pengujian dengan {TEST_N} contoh area, model terbaik mengelompokkan
-        {dec(MODEL_SPECS['resnet50']['accuracy'], 1)}% contoh ke kategori yang sama dengan label rujukan.
-        Label rujukan itu sendiri ditentukan dari suhu puncak awan, bukan dari pengamatan hujan di darat,
-        sehingga kategori di sini menggambarkan <b>jenis awan</b>, bukan memastikan hujan terjadi di lokasi Anda.</div>
-        <div class='zone-desc'><b>Mengapa petanya kotak-kotak besar?</b><br>
-        Model menganalisis citra dalam kotak berukuran sekitar
-        {dec(PS * 0.05 * 111, 0)} km. Jadi hasilnya menggambarkan kondisi umum satu kawasan, bukan per kota
-        atau per kecamatan.</div>"""))
+        {acc_txt} Label rujukan itu ditentukan dari suhu puncak awan, bukan dari pengamatan hujan di darat,
+        sehingga kategori di sini menggambarkan <b>jenis awan</b>, bukan memastikan hujan terjadi di lokasi Anda.
+        Kotak yang berpusat di kota memakai model yang sama, tetapi tidak termasuk dalam pengujian tersebut.</div>"""))
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -1821,10 +1997,18 @@ def render_technical() -> None:
 
     with tab_eval:
         md(build_comparison_table())
+        if current_eval() is not None:
+            md(card("Confusion matrix data uji", img_html(cached_png("cm", ("cm", best_arch(), eval_signature())),
+                                                          "Confusion matrix lima seed")
+                    + "<div class='note'>Jumlah prediksi atas semua seed pada data uji yang sama; persen dihitung per "
+                      "baris (label proksi). Angka diambil dari <code>models/hasil_evaluasi.json</code>, bukan ditulis "
+                      "tangan.</div>", kicker="Confusion matrix"))
         e1, e2 = st.columns([6, 5])
         with e1:
-            md(card("Akurasi vs skala komputasi", img_html(cached_png("efficiency", ("eff", best_arch())), "Akurasi vs parameter")
-                    + "<div class='note'>Sumbu-x logaritmik; batang galat = IK 95% Wilson. Titik merah tua = model "
+            bar_note = ("batang galat = ± SD antar-seed" if current_eval() is not None else "batang galat = IK 95% Wilson")
+            md(card("Akurasi vs skala komputasi",
+                    img_html(cached_png("efficiency", ("eff", best_arch(), eval_signature())), "Akurasi vs parameter")
+                    + f"<div class='note'>Sumbu-x logaritmik; {bar_note}. Titik merah tua = model "
                       "terpilih. Grafik ini membantu menimbang akurasi terhadap biaya komputasi.</div>",
                     kicker="Efficiency frontier"))
         with e2:
@@ -1927,7 +2111,7 @@ def render_technical() -> None:
 with st.sidebar:
     st.markdown("### Tentang aplikasi")
     st.markdown(
-        "Prototipe **pemantauan kondisi awan konvektif** di Jawa Barat dari arsip citra satelit "
+        "Prototipe **pemantauan kondisi awan** di sekitar kota-kota Jawa Barat dari arsip citra satelit "
         "Himawari-9 kanal inframerah 10,4 μm, menggunakan model *Convolutional Neural Network* "
         "(ResNet-50, VGG-16, MobileNetV2).\n\n"
         "**Bukan layanan peringatan dini resmi.** Informasi cuaca resmi: BMKG (bmkg.go.id / aplikasi Info BMKG)."
@@ -1937,15 +2121,18 @@ with st.sidebar:
     st.markdown(f"- Device: `{str(fc3.device).upper()}`\n- Streamlit: `{st.__version__}`\n{ck}")
     st.caption(ATTRIBUTION)
 
-md(build_hero())
-md(build_disclaimer())
-mode = st.radio("Pilih tampilan", [MODE_PUBLIC, MODE_TECH], horizontal=True, key="mode_switch",
-                label_visibility="collapsed")
+h_left, h_right = st.columns([5, 2])
+with h_left:
+    md(build_hero())
+with h_right:
+    mode = st.radio("Tampilan", [MODE_PUBLIC, MODE_TECH], key="mode_switch")
 
 if mode == MODE_PUBLIC:
     render_public()
 else:
+    md(build_disclaimer())
     render_technical()
 
 md(f"<div class='foot'>{escape(ATTRIBUTION)} · Data: {escape(SENSOR_TAG)} (arsip) · "
    "Sistem pemantauan informatif untuk edukasi & riset — bukan peringatan dini resmi BMKG.</div>")
+

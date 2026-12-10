@@ -1,6 +1,6 @@
 # fc3_inference.py
 # ════════════════════════════════════════════════════════════════════════
-# FC3 — Modul Inferensi Deteksi Awan Konvektif Himawari-9 (IR1 / tbb_13)
+# FC3 — Modul Inferensi Klasifikasi Awan Himawari-9 (IR1 / tbb_13)
 # Diimport oleh app.py (FC4 — Dashboard Streamlit).
 #
 # API utama:
@@ -8,10 +8,14 @@
 #   build_cam_engine(model, arch)          -> GradCAM engine
 #   get_best_arch(model_dir)               -> str | None
 #   run_inference(filepath, model, cam_engine=None, conf_threshold=0.7)
-#                                          -> dict hasil (atau {"error": ...})
+#       -> kisi tetap 32×32 (protokol baku, sama dengan 962 patch evaluasi)
+#   run_city_inference(filepath, model, cities=KOTA)
+#       -> jendela geser 32×32 berpusat di tiap kota (khusus tampilan masyarakat;
+#          TIDAK termasuk evaluasi model)
 #
-# Preprocessing (read_and_crop, extract_patches, normalisasi 180–330 K,
-# transform Resize 224 + Normalize ImageNet) IDENTIK dengan notebook training.
+# Preprocessing (normalisasi 180–330 K, transform Resize 224 + Normalize
+# ImageNet, syarat patch valid tanpa NaN dan 150–340 K) IDENTIK dengan
+# notebook training, baik untuk kisi tetap maupun jendela kota.
 # ════════════════════════════════════════════════════════════════════════
 
 import os
@@ -55,6 +59,40 @@ LABEL_COLORS = {
 }
 
 SUPPORTED_ARCHS = ("resnet50", "vgg16", "mobilenet_v2")
+
+# ── Kota untuk Mode Pemantauan Masyarakat ───────────────────────────────
+# (nama, lintang, bujur, provinsi). Koordinat pusat kota dibulatkan ±0,01°.
+# Kota dan kabupaten bernama sama memakai satu titik karena jendela analisis
+# ±89 km mencakup keduanya.
+KOTA = [
+    ("Bandung", -6.917, 107.619, "Jawa Barat"),
+    ("Banjar", -7.370, 108.533, "Jawa Barat"),
+    ("Bekasi", -6.238, 106.976, "Jawa Barat"),
+    ("Bogor", -6.595, 106.806, "Jawa Barat"),
+    ("Ciamis", -7.326, 108.353, "Jawa Barat"),
+    ("Cianjur", -6.817, 107.142, "Jawa Barat"),
+    ("Cimahi", -6.872, 107.542, "Jawa Barat"),
+    ("Cirebon", -6.706, 108.557, "Jawa Barat"),
+    ("Depok", -6.402, 106.794, "Jawa Barat"),
+    ("Garut", -7.218, 107.909, "Jawa Barat"),
+    ("Indramayu", -6.327, 108.325, "Jawa Barat"),
+    ("Karawang", -6.305, 107.301, "Jawa Barat"),
+    ("Kuningan", -6.976, 108.483, "Jawa Barat"),
+    ("Majalengka", -6.836, 108.228, "Jawa Barat"),
+    ("Pangandaran", -7.686, 108.654, "Jawa Barat"),
+    ("Purwakarta", -6.556, 107.443, "Jawa Barat"),
+    ("Subang", -6.571, 107.759, "Jawa Barat"),
+    ("Sukabumi", -6.922, 106.927, "Jawa Barat"),
+    ("Sumedang", -6.858, 107.920, "Jawa Barat"),
+    ("Tasikmalaya", -7.327, 108.221, "Jawa Barat"),
+    ("Jakarta", -6.175, 106.827, "DKI Jakarta"),
+]
+CITY_HALF = PATCH_SIZE // 2        # 16 piksel ke tiap arah → jendela 32×32
+CITY_MARGIN = 4                    # piksel konteks tambahan di tepi peta kota
+# Wilayah yang tercakup patch data latih (2 posisi kisi tetap, pusat 105,6° dan
+# 107,2° BT, 6,63° LS). Dipakai hanya untuk memberi catatan transparansi.
+TRAIN_LON = (104.8, 108.0)
+TRAIN_LAT = (-7.43, -5.83)
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -110,7 +148,10 @@ def load_model(model_dir="models", arch=None):
             f"Checkpoint tidak ditemukan: {ckpt}\n"
             f"Salin best_{arch}.pth hasil training ke folder '{model_dir}'.")
 
-    m.load_state_dict(torch.load(ckpt, map_location=device))
+    sd = torch.load(ckpt, map_location=device)
+    # Checkpoint boleh disimpan fp16 (lebih kecil untuk Git LFS); bobot dikembalikan ke float32.
+    sd = {k: (v.float() if torch.is_tensor(v) and v.is_floating_point() else v) for k, v in sd.items()}
+    m.load_state_dict(sd)
     m.to(device).eval()
     return m, arch
 
@@ -200,6 +241,84 @@ def extract_patches(bt_jb, lat_jb, lon_jb, dt_obj=None):
                 "region": get_region(lon_c),
             })
     return patches
+
+
+def _edges_1d(coords):
+    """(min, max) tepi luar dari koordinat pusat piksel yang berjarak sama."""
+    coords = np.asarray(coords, dtype=float)
+    res = abs(coords[-1] - coords[0]) / max(len(coords) - 1, 1)
+    return float(coords.min() - res / 2), float(coords.max() + res / 2)
+
+
+def read_city_windows(filepath, cities=None, half=CITY_HALF, margin=CITY_MARGIN):
+    """Potong jendela 32×32 piksel yang berpusat di piksel terdekat tiap kota.
+
+    Batas pembacaan grid DIPERLEBAR melampaui crop latih (LAT/LON_MIN–MAX) agar
+    kota di Jawa Barat bagian timur dan selatan (mis. Cirebon, Tasikmalaya,
+    Pangandaran) juga punya jendela utuh. Hanya bagian berkas yang diperlukan
+    yang dibaca. Tidak memakai torch, sehingga bisa diuji tanpa model.
+    """
+    cities = list(cities or KOTA)
+    ds = nc.Dataset(filepath, "r")
+    try:
+        ds.set_auto_maskandscale(False)
+        lat = np.asarray(ds.variables["latitude"][:], dtype=float)
+        lon = np.asarray(ds.variables["longitude"][:], dtype=float)
+        var = ds.variables["tbb_13"]
+        res_lat = abs(lat[1] - lat[0]) if len(lat) > 1 else np.nan
+        res_lon = abs(lon[1] - lon[0]) if len(lon) > 1 else np.nan
+        loc = []
+        for name, la, lo, prov in cities:
+            i, j = int(np.argmin(np.abs(lat - la))), int(np.argmin(np.abs(lon - lo)))
+            inside = abs(lat[i] - la) <= 1.5 * res_lat and abs(lon[j] - lo) <= 1.5 * res_lon
+            loc.append((name, la, lo, prov, i, j, inside))
+        ins = [x for x in loc if x[6]]
+        if not ins:
+            return {"error": "Tidak ada kota yang berada di dalam cakupan berkas ini "
+                             "(koordinat berkas di luar wilayah kajian)."}
+        r0 = max(min(x[4] for x in ins) - half - margin, 0)
+        r1 = min(max(x[4] for x in ins) + half + margin, len(lat))
+        c0 = max(min(x[5] for x in ins) - half - margin, 0)
+        c1 = min(max(x[5] for x in ins) + half + margin, len(lon))
+        raw = np.asarray(var[r0:r1, c0:c1])
+    finally:
+        ds.close()
+
+    bt = np.where(raw == FILL, np.nan, raw.astype(np.float32) * SCALE + OFFSET)
+    lat_r, lon_r = lat[r0:r1], lon[c0:c1]
+    windows = []
+    for name, la, lo, prov, i, j, inside in loc:
+        w = {"name": name, "lat": la, "lon": lo, "prov": prov, "valid": False, "reason": "",
+             "patch_raw": None, "bt_local": None, "bt_median": None, "bt_min": None,
+             "win_lat": None, "win_lon": None, "pix_lat": None, "pix_lon": None,
+             "in_train_area": bool(TRAIN_LON[0] <= lo <= TRAIN_LON[1] and TRAIN_LAT[0] <= la <= TRAIN_LAT[1])}
+        if not inside:
+            w["reason"] = "Kota berada di luar cakupan berkas citra."
+            windows.append(w)
+            continue
+        ri, cj = i - r0, j - c0
+        w["pix_lat"], w["pix_lon"] = float(lat_r[ri]), float(lon_r[cj])
+        v = bt[ri, cj]
+        w["bt_local"] = None if np.isnan(v) else round(float(v), 2)
+        if ri - half < 0 or ri + half > bt.shape[0] or cj - half < 0 or cj + half > bt.shape[1]:
+            w["reason"] = "Jendela analisis melewati tepi berkas citra."
+            windows.append(w)
+            continue
+        patch = bt[ri - half:ri + half, cj - half:cj + half]
+        w["win_lat"] = _edges_1d(lat_r[ri - half:ri + half])
+        w["win_lon"] = _edges_1d(lon_r[cj - half:cj + half])
+        if np.isnan(patch).any():
+            w["reason"] = "Sebagian piksel di sekitar kota kosong (tidak ada data)."
+        elif patch.min() < 150 or patch.max() > 340:
+            w["reason"] = "Nilai suhu di sekitar kota di luar rentang wajar (150–340 K)."
+        else:
+            w.update({"valid": True, "patch_raw": patch,
+                      "bt_median": round(float(np.median(patch)), 2),
+                      "bt_min": round(float(patch.min()), 2)})
+        windows.append(w)
+    return {"bt_region": bt, "lat_region": lat_r, "lon_region": lon_r,
+            "res_deg": float(res_lat), "radius_km": float(half * res_lat * 111.0),
+            "windows": windows}
 
 
 # ════════════════════════════════════════════════════════
@@ -354,5 +473,49 @@ def run_inference(filepath, model, cam_engine=None, conf_threshold=0.7,
         "lat_centers": lat_centers, "lon_centers": lon_centers,
         "patches": patches, "stats": stats, "gradcam": gradcam,
         "n_rows": n_rows, "n_cols": n_cols,
+        "elapsed_sec": round(time.time() - t_start, 2),
+    }
+
+
+def run_city_inference(filepath, model, cities=None, batch_size=32):
+    """
+    Klasifikasi jendela 32×32 yang berpusat di tiap kota (sliding window).
+
+    Model, normalisasi, dan transform sama persis dengan run_inference().
+    Jendela kota TIDAK termasuk 962 patch evaluasi: metrik model tetap berasal
+    dari protokol baku (kisi tetap). Return dict, atau {"error": ...}.
+    """
+    t_start = time.time()
+    fname = os.path.basename(filepath)
+    dt_obj = parse_datetime(fname)
+    try:
+        res = read_city_windows(filepath, cities)
+    except Exception as e:
+        return {"error": f"Gagal membaca NetCDF ({type(e).__name__}: {e})", "filepath": filepath}
+    if "error" in res:
+        return {**res, "filepath": filepath}
+
+    valid = [w for w in res["windows"] if w["valid"]]
+    if valid:
+        data = PatchDatasetInfer([{"patch_norm": normalize_patch(w["patch_raw"])} for w in valid])
+        loader = DataLoader(data, batch_size=batch_size, shuffle=False)
+        probas_all = []
+        with torch.no_grad():
+            for batch in loader:
+                probas_all.append(F.softmax(model(batch.to(device)), dim=1).cpu().numpy())
+        probas = np.concatenate(probas_all, axis=0)
+        for w, proba in zip(valid, probas):
+            k = int(proba.argmax())
+            w.update({"pred": k, "pred_label": LABEL_NAMES[k], "confidence": float(proba[k]),
+                      "proba": proba.tolist()})
+    for w in res["windows"]:
+        w.setdefault("pred", None)
+
+    return {
+        **res,
+        "filepath": filepath, "filename": fname, "dt_obj": dt_obj,
+        "datetime": dt_obj.strftime("%Y-%m-%d %H:%M UTC") if dt_obj else "Unknown",
+        "season": get_season(dt_obj.month) if dt_obj else "Unknown",
+        "n_valid": len(valid),
         "elapsed_sec": round(time.time() - t_start, 2),
     }

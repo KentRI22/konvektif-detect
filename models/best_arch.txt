@@ -1,1 +1,1 @@
-resnet50
+vgg16
