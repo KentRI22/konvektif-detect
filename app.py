@@ -107,7 +107,7 @@ PUBLIC_SHORT = {0: "Cerah / Berawan Rendah", 1: "Berawan Menengah",
 CLASS_BRIEF = {
     0: "Puncak awan hangat: langit cerah atau hanya berawan rendah.",
     1: "Awan lapisan menengah; belum tampak awan yang tumbuh tinggi.",
-    2: "Ada awan yang tumbuh cukup tinggi dan dapat berkembang menjadi awan hujan.",
+    2: "Ada awan yang tumbuh cukup tinggi; puncaknya sudah dingin.",
     3: "Puncak awan sangat dingin dan tinggi; kawasan ini berpotensi mengalami hujan lebat.",
 }
 TECH_SHORT = {0: "Low / Clear", 1: "Mid-level", 2: "Mod. Conv", 3: "Deep Conv"}
@@ -124,6 +124,30 @@ CLASS_DESC = {
        "kencang. Karena satu kotak analisis selebar ±178 km, kategori ini menggambarkan kondisi sekumpulan "
        "awan di kawasan tersebut, bukan satu awan tertentu.",
 }
+# Panduan awam per kategori (tanpa Kelvin): dipakai di kartu kota dan expander "Pelajari Arti 4 Kategori Awan".
+CLASS_SKY = {
+    0: "Langit cerah, berawan tipis, atau hanya ada awan rendah.",
+    1: "Langit berawan atau mendung oleh lapisan awan di ketinggian menengah.",
+    2: "Ada awan yang tumbuh tinggi dan bergumpal seperti kembang kol.",
+    3: "Awan sangat tinggi dan tebal; bagian atasnya sering melebar seperti landasan.",
+}
+CLASS_WEATHER = {
+    0: "Umumnya tidak hujan; kalaupun ada, biasanya gerimis atau hujan ringan.",
+    1: "Hujan ringan mungkin terjadi, tetapi belum tampak awan yang tumbuh tinggi.",
+    2: "Hujan sedang hingga lebat dapat terjadi di sebagian tempat. Awan seperti ini bisa terus tumbuh, "
+       "bisa juga melemah.",
+    3: "Hujan lebat, petir, dan angin kencang dapat terjadi di sebagian kawasan, tetapi tidak di semua tempat.",
+}
+CLASS_REMEMBER = {
+    0: "“Cerah” pada citra satelit tidak selalu berarti langit bersih sama sekali.",
+    1: "Kategori ini juga bisa muncul dari campuran awan rendah dan awan tinggi dalam kawasan yang sama.",
+    2: "Kategori ini menggambarkan awan yang sedang tumbuh, bukan status siaga.",
+    3: "“Potensi” berarti mungkin, bukan pasti. Sebagian puncak dingin bisa berupa awan tipis yang tinggi "
+       "dan tidak menurunkan hujan.",
+}
+# Warna latar peta yang khas untuk tiap kategori (diambil dari palet BT_CMAP = YlGnBu_r).
+MAP_SWATCH = {0: "#E1F3B2", 1: "#85CFBA", 2: "#3AAEC3", 3: "#2350A1"}
+
 # Batas BT median label proksi (identik dengan Tabel pelabelan di naskah Bab III).
 PROXY_EDGES_K = (235.0, 260.0, 273.0)
 
@@ -365,6 +389,24 @@ footer { visibility: hidden; }
 .lg .r { font-size: .85rem; font-weight: 700; color: var(--ink2); }
 .lg .d { font-size: .9rem; color: var(--ink2); line-height: 1.55; margin-top: 6px; }
 .lg .i { font-size: 1.8rem; }
+.lg .row { font-size: .88rem; color: var(--ink2); line-height: 1.5; margin-top: 7px; }
+.lg .row b { color: var(--ink); }
+.swd, .swb { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; margin: 0 4px 0 2px; }
+.swd { border-radius: 50%; border: 1.5px solid var(--ink); }
+.swb { border-radius: 3px; border: 1px solid var(--line2); }
+.scale { margin: 14px 0 18px; }
+.scale-ends { display: flex; justify-content: space-between; gap: 12px; font-size: .8rem; color: var(--ink3); margin-bottom: 5px; }
+.scale-bar { position: relative; height: 16px; border-radius: 8px; border: 1px solid var(--line2); }
+.scale-bar i { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; background: var(--ink); }
+.scale-ticks { position: relative; height: 20px; font-size: .8rem; font-weight: 700; color: var(--ink2); margin-top: 4px; }
+.scale-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.scale-seg { display: grid; text-align: center; font-size: 1.35rem; margin-top: 2px; }
+.myth { margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; background: var(--soft); }
+.myth-t { font-weight: 800; color: var(--ink); margin-bottom: 4px; }
+.myth ol { margin: 0; padding-left: 1.2rem; }
+.myth li { font-size: .9rem; color: var(--ink2); line-height: 1.55; margin: 4px 0; }
+.wx-weather { font-size: .98rem; color: var(--ink2); margin-top: 8px; line-height: 1.5; }
+.wx-weather b { color: var(--ink); }
 
 /* KPI teknis */
 .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
@@ -1261,19 +1303,50 @@ def build_disclaimer() -> str:
 
 
 def build_class_legend() -> str:
-    """Isi expander 'Pelajari Arti 4 Kategori Awan' (tanpa satuan Kelvin)."""
+    """Isi expander 'Pelajari Arti 4 Kategori Awan' untuk masyarakat awam (tanpa satuan Kelvin)."""
+    r_km = dec(PS / 2 * 0.05 * 111, 0)
+    span = BT_VMAX - BT_VMIN
+    pos = {t: (BT_VMAX - t) / span * 100 for t in (273.15, 260.0, 235.0)}
+    seg = [(BT_VMAX - 273.15), (273.15 - 260.0), (260.0 - 235.0), (235.0 - BT_VMIN)]
+    stops = ", ".join(f"{c} {p}%" for c, p in zip(
+        ["#ffffd9", "#f1faba", "#d6efb3", "#abdeb7", "#73c8bd", "#42b6c4", "#2498c1", "#2072b1", "#234da0",
+         "#1f2f87", "#081d58"], range(0, 101, 10)))
+    ticks = "".join(f"<span style='left:{pos[t]:.1f}%'>{lab}</span>"
+                    for t, lab in ((273.15, "0 °C"), (260.0, "−13 °C"), (235.0, "−38 °C")))
+    marks = "".join(f"<i style='left:{pos[t]:.1f}%'></i>" for t in pos)
+    segs = "".join(f"<div title='{escape(PUBLIC_NAMES[k])}'>{CLASS_ICON[k]}</div>" for k in range(4))
+    scale = (f"<div class='scale'><div class='scale-ends'><span>← lebih hangat (awan rendah)</span>"
+             f"<span>lebih dingin (awan lebih tinggi) →</span></div>"
+             f"<div class='scale-bar' style='background:linear-gradient(90deg, {stops});'>{marks}</div>"
+             f"<div class='scale-ticks'>{ticks}</div>"
+             f"<div class='scale-seg' style='grid-template-columns:{seg[0]:.1f}fr {seg[1]:.1f}fr {seg[2]:.1f}fr {seg[3]:.1f}fr;'>"
+             f"{segs}</div></div>")
     items = []
     for k in range(4):
         items.append(
             f"<div class='lg' style='--c:{CLASS_COLORS[k]};'><div class='i'>{CLASS_ICON[k]}</div>"
             f"<div class='t'>{escape(PUBLIC_NAMES[k])}</div>"
             f"<div class='r'>Suhu puncak awan {CLASS_RANGE_C[k]}</div>"
-            f"<div class='d'>{escape(CLASS_DESC[k])}</div></div>")
-    return H(f"<div class='legend-grid'>{''.join(items)}</div>"
-             "<div class='note'>Satelit mengukur suhu di puncak awan. Makin tinggi awan tumbuh, makin dingin "
-             "puncaknya. Karena itu puncak awan yang sangat dingin menandakan awan yang tumbuh sangat tinggi, "
-             "yang berpotensi menghasilkan hujan lebat. Kategori ditentukan untuk kawasan selebar ±178 km, "
-             "bukan untuk satu awan atau satu titik.</div>")
+            f"<div class='row'><b>Di langit:</b> {escape(CLASS_SKY[k])}</div>"
+            f"<div class='row'><b>Kemungkinan cuaca:</b> {escape(CLASS_WEATHER[k])}</div>"
+            f"<div class='row'><b>Perlu diingat:</b> {escape(CLASS_REMEMBER[k])}</div>"
+            f"<div class='row'><b>Di peta:</b> <span class='swd' style='background:{CLASS_COLORS[k]};'></span>titik kota"
+            f" · <span class='swb' style='background:{MAP_SWATCH[k]};'></span>warna latar yang khas</div></div>")
+    salah = (
+        "<div class='myth'><div class='myth-t'>Tiga hal yang sering disalahpahami</div><ol>"
+        "<li><b>Ini data arsip, bukan kondisi sekarang.</b> Tanggal dan jam pengamatan tertulis di kotak oranye "
+        "di bagian atas.</li>"
+        f"<li><b>Kategori berlaku untuk kawasan radius ±{r_km} km,</b> bukan tepat di titik kota. Di dalam kawasan "
+        "yang sama, sebagian tempat bisa hujan dan sebagian lain tidak.</li>"
+        "<li><b>Kategori bukan status siaga atau peringatan.</b> Untuk peringatan cuaca resmi, buka bmkg.go.id "
+        "atau aplikasi Info BMKG.</li></ol></div>")
+    return H("<div class='note' style='margin-top:0'>Satelit tidak memotret hujan. Satelit mengukur <b>suhu di "
+             "puncak awan</b>: makin tinggi awan tumbuh, makin dingin puncaknya. Dashboard ini mengelompokkan suhu "
+             "tersebut menjadi empat kategori.</div>"
+             f"{scale}<div class='legend-grid'>{''.join(items)}</div>"
+             "<div class='note'><b>Warna titik kota berbeda dari warna latar peta.</b> Titik kota menunjukkan "
+             "kategori; warna latar menunjukkan suhu puncak awan (kuning pucat = hangat, biru tua = sangat dingin).</div>"
+             f"{salah}")
 
 
 def build_archive_banner(dt_obj, sample=None) -> str:
@@ -1332,13 +1405,15 @@ def build_city_card(w, radius_km: float, dt_obj=None) -> str:
       <div class='wx-main'><div class='wx-temp'>{temp}</div><div class='wx-tl'>{tl}</div></div>
       <div class='wx-cat'><i></i>{escape(PUBLIC_NAMES[k])}</div>
       <div class='wx-desc'>{escape(CLASS_BRIEF[k])}</div>
+      <div class='wx-weather'><b>Kemungkinan cuaca:</b> {escape(CLASS_WEATHER[k])}</div>
       <div class='wx-meta'>
         <span>Kawasan sekitar umumnya <b>{dec(k_to_c(w['bt_median']), 0)} °C</b></span>
         <span>Data arsip <b>{when}</b></span>
       </div>
       {beda}
       <div class='wx-note'>Kategori menggambarkan kondisi awan secara umum dalam radius ±{dec(radius_km, 0)} km dari pusat
-        {name}, bukan cuaca tepat di titik kota.</div>
+        {name}, bukan cuaca tepat di titik kota. Arti setiap kategori dijelaskan di bagian
+        <b>Pelajari Arti 4 Kategori Awan</b> tepat di bawah kartu ini.</div>
     </div>""")
 
 
@@ -1434,7 +1509,7 @@ def public_report(cres, selected: str, sample) -> str:
     if bad:
         lines.append(f"- Data tidak valid: {', '.join(sorted(bad))}")
     lines += ["", "## Arti kategori"]
-    lines += [f"- {PUBLIC_NAMES[k]} ({CLASS_RANGE_C[k]}): {CLASS_DESC[k]}" for k in range(4)]
+    lines += [f"- {PUBLIC_NAMES[k]} ({CLASS_RANGE_C[k]}): {CLASS_SKY[k]} {CLASS_WEATHER[k]} {CLASS_REMEMBER[k]}" for k in range(4)]
     lines += [
         "", "## Catatan penting",
         "Aplikasi ini adalah prototipe pemantauan kondisi awan berbasis arsip citra satelit untuk edukasi "
@@ -1761,6 +1836,8 @@ def render_public() -> None:
                  format_func=lambda n: city_pill_label(wmap[n]), on_change=_pill_ke_kota)
 
     md(build_city_card(w, r_km, cres.get("dt_obj")))
+    with st.expander("Pelajari Arti 4 Kategori Awan"):
+        md(build_class_legend())
 
     rkey = (sample["key"], arch)
     map_png = cached_png("city_map", rkey, cres, (city,))
@@ -1773,8 +1850,6 @@ def render_public() -> None:
 
     with st.expander("Lihat Detail Teknis"):
         md(build_city_tech(w, cres, arch))
-    with st.expander("Pelajari Arti 4 Kategori Awan"):
-        md(build_class_legend())
 
     d1, d2 = st.columns(2)
     stem = f"{Path(sample['name']).stem}_{city.lower().replace(' ', '_')}"
