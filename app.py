@@ -88,10 +88,11 @@ DEFAULT_THRESHOLD = 70                     # % — threshold Grad-CAM tampilan p
 ATTRIBUTION = "Prototipe penelitian skripsi · Universitas Pendidikan Indonesia"
 SENSOR_TAG = "Himawari-9 AHI · Kanal 13 (IR1) · 10,4 μm"
 
-# Palet urut intensitas (biru → kuning → oranye → merah tua). Telah divalidasi:
-# lolos rentang kecerahan, chroma, dan separasi buta warna (ΔE ≥ 11,8) di latar putih.
-# Warna TIDAK pernah menjadi satu-satunya pembawa makna: selalu disertai teks label.
-CLASS_COLORS = {0: "#3B8BD0", 1: "#D9A520", 2: "#E3521B", 3: "#A01C2E"}
+# Palet kategori mengikuti bahasa warna peta suhu (kuning = hangat → biru tua = sangat dingin), dengan
+# kecerahan menurun monoton (L* ≈ 78 / 67 / 50 / 22) agar tetap terurut bagi pembaca buta warna.
+# Sengaja TIDAK memakai urutan kuning–oranye–merah yang menyerupai tingkat peringatan BMKG.
+# Warna tidak pernah menjadi satu-satunya pembawa makna: selalu disertai ikon dan teks label.
+CLASS_COLORS = {0: "#D8C14A", 1: "#4FB39A", 2: "#2B7BBA", 3: "#22306E"}
 CLASS_ICON = {0: "☀️", 1: "🌥️", 2: "☁️", 3: "🌧️"}
 
 # Nama kelas untuk masyarakat umum (informatif, bukan status bahaya/siaga).
@@ -133,10 +134,10 @@ CLASS_SKY = {
 }
 CLASS_WEATHER = {
     0: "Umumnya tidak hujan; kalaupun ada, biasanya gerimis atau hujan ringan.",
-    1: "Hujan ringan mungkin terjadi, tetapi belum tampak awan yang tumbuh tinggi.",
-    2: "Hujan sedang hingga lebat dapat terjadi di sebagian tempat. Awan seperti ini bisa terus tumbuh, "
+    1: "Mungkin ada hujan ringan, tetapi belum tampak awan yang tumbuh tinggi.",
+    2: "Mungkin ada hujan sedang hingga lebat di sebagian tempat. Awan seperti ini bisa terus tumbuh, "
        "bisa juga melemah.",
-    3: "Hujan lebat, petir, dan angin kencang dapat terjadi di sebagian kawasan, tetapi tidak di semua tempat.",
+    3: "Mungkin ada hujan lebat, petir, dan angin kencang di sebagian kawasan, tetapi tidak di semua tempat.",
 }
 CLASS_REMEMBER = {
     0: "“Cerah” pada citra satelit tidak selalu berarti langit bersih sama sekali.",
@@ -407,6 +408,9 @@ footer { visibility: hidden; }
 .myth li { font-size: .9rem; color: var(--ink2); line-height: 1.55; margin: 4px 0; }
 .wx-weather { font-size: .98rem; color: var(--ink2); margin-top: 8px; line-height: 1.5; }
 .wx-weather b { color: var(--ink); }
+.wx-flag { font-size: .92rem; color: var(--ink2); margin-top: 10px; line-height: 1.5; padding: 8px 12px;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 10px; }
+.wx-flag b { color: var(--ink); }
 
 /* KPI teknis */
 .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
@@ -925,12 +929,15 @@ def make_city_map(cres, selected: str) -> Figure:
     if sel is not None and sel.get("win_lon"):
         (wx0, wx1), (wy0, wy1) = sel["win_lon"], sel["win_lat"]
         col = CLASS_COLORS[sel["pred"]] if sel["valid"] else "#64748B"
-        for lw, c in ((6.0, TXT_HI), (3.0, col)):
+        for lw, c in ((7.5, "white"), (5.0, TXT_HI), (2.6, col)):
             ax.add_patch(Rectangle((wx0, wy0), wx1 - wx0, wy1 - wy0, fill=False, edgecolor=c, lw=lw, zorder=8))
     for w in cres["windows"]:
         is_sel = w["name"] == selected
         col = CLASS_COLORS[w["pred"]] if w["valid"] else "#94A3B8"
-        ax.plot(w["lon"], w["lat"], marker="o" if w["valid"] else "X", ms=15 if is_sel else 10.5, mfc=col,
+        ms = 15 if is_sel else 10.5
+        # cincin putih di bawah titik: tetap terlihat di latar gelap (biru tua) maupun terang (kuning)
+        ax.plot(w["lon"], w["lat"], marker="o", ms=ms + 5, mfc="white", mec="white", zorder=9.5 if is_sel else 8.5)
+        ax.plot(w["lon"], w["lat"], marker="o" if w["valid"] else "X", ms=ms, mfc=col,
                 mec=TXT_HI, mew=2.4 if is_sel else 1.3, zorder=10 if is_sel else 9)
         if is_sel or w["name"] not in CITY_NO_LABEL:
             dx, dy, ha, va = LABEL_POS.get(w["name"], (0.07, 0.035, "left", "bottom"))
@@ -1328,10 +1335,10 @@ def build_class_legend() -> str:
             f"<div class='t'>{escape(PUBLIC_NAMES[k])}</div>"
             f"<div class='r'>Suhu puncak awan {CLASS_RANGE_C[k]}</div>"
             f"<div class='row'><b>Di langit:</b> {escape(CLASS_SKY[k])}</div>"
-            f"<div class='row'><b>Kemungkinan cuaca:</b> {escape(CLASS_WEATHER[k])}</div>"
+            f"<div class='row'><b>Cuaca yang mungkin terjadi:</b> {escape(CLASS_WEATHER[k])}</div>"
             f"<div class='row'><b>Perlu diingat:</b> {escape(CLASS_REMEMBER[k])}</div>"
             f"<div class='row'><b>Di peta:</b> <span class='swd' style='background:{CLASS_COLORS[k]};'></span>titik kota"
-            f" · <span class='swb' style='background:{MAP_SWATCH[k]};'></span>warna latar yang khas</div></div>")
+            f" · <span class='swb' style='background:{MAP_SWATCH[k]};'></span>warna latar di sekitarnya</div></div>")
     salah = (
         "<div class='myth'><div class='myth-t'>Tiga hal yang sering disalahpahami</div><ol>"
         "<li><b>Ini data arsip, bukan kondisi sekarang.</b> Tanggal dan jam pengamatan tertulis di kotak oranye "
@@ -1344,8 +1351,9 @@ def build_class_legend() -> str:
              "puncak awan</b>: makin tinggi awan tumbuh, makin dingin puncaknya. Dashboard ini mengelompokkan suhu "
              "tersebut menjadi empat kategori.</div>"
              f"{scale}<div class='legend-grid'>{''.join(items)}</div>"
-             "<div class='note'><b>Warna titik kota berbeda dari warna latar peta.</b> Titik kota menunjukkan "
-             "kategori; warna latar menunjukkan suhu puncak awan (kuning pucat = hangat, biru tua = sangat dingin).</div>"
+             "<div class='note'><b>Titik kota dan warna latar peta memakai urutan warna yang sama:</b> kuning = "
+             "hangat (cerah atau awan rendah), hijau kebiruan dan biru = makin dingin, biru tua = sangat dingin. "
+             "Titik kota menunjukkan kategori seluruh kawasan; warna latar menunjukkan suhu di setiap tempat.</div>"
              f"{salah}")
 
 
@@ -1365,6 +1373,18 @@ def build_archive_banner(dt_obj, sample=None) -> str:
         {ket}
       </div>
     </div>""")
+
+
+EDGE_MARGIN_K = 5.0   # 75–79% galat model terjadi bila BT median < 5 K dari ambang (Bab IV)
+
+
+def near_class_edge(bt_median):
+    """Bila BT median kawasan < EDGE_MARGIN_K dari salah satu ambang, kembalikan (kelas hangat, kelas dingin)."""
+    if bt_median is None or not np.isfinite(bt_median):
+        return None
+    pasangan = {273.0: (0, 1), 260.0: (1, 2), 235.0: (2, 3)}
+    tepi = min(pasangan, key=lambda e: abs(bt_median - e))
+    return pasangan[tepi] if abs(bt_median - tepi) < EDGE_MARGIN_K else None
 
 
 def build_city_card(w, radius_km: float, dt_obj=None) -> str:
@@ -1391,6 +1411,16 @@ def build_city_card(w, radius_km: float, dt_obj=None) -> str:
         tl = f"suhu puncak awan<br>di atas <b>{name}</b> · {escape(temp_phrase(w['bt_local']).split(':')[0])}"
     else:
         temp, tl = "–", "suhu di titik kota tidak tersedia"
+    catatan = ""
+    if not w.get("in_train_area", True):
+        catatan += (f"<div class='wx-flag'>ℹ️ {name} berada di luar wilayah data latih model, sehingga hasil untuk "
+                    "kota ini perlu dibaca lebih hati-hati.</div>")
+    tepi = near_class_edge(w.get("bt_median"))
+    if tepi is not None:
+        lo_k, hi_k = tepi
+        catatan += (f"<div class='wx-flag'>↔️ Suhu kawasan sekitar ({dec(k_to_c(w['bt_median']), 0)} °C) dekat dengan "
+                    f"batas antara <b>{escape(PUBLIC_NAMES[lo_k])}</b> dan <b>{escape(PUBLIC_NAMES[hi_k])}</b>. "
+                    "Pada suhu seperti ini, kategori bisa saja termasuk salah satu dari keduanya.</div>")
     beda = ""
     if w.get("bt_local") is not None and proxy_label(w["bt_local"]) != k:
         arah = "lebih dingin" if proxy_label(w["bt_local"]) > k else "lebih hangat"
@@ -1405,7 +1435,8 @@ def build_city_card(w, radius_km: float, dt_obj=None) -> str:
       <div class='wx-main'><div class='wx-temp'>{temp}</div><div class='wx-tl'>{tl}</div></div>
       <div class='wx-cat'><i></i>{escape(PUBLIC_NAMES[k])}</div>
       <div class='wx-desc'>{escape(CLASS_BRIEF[k])}</div>
-      <div class='wx-weather'><b>Kemungkinan cuaca:</b> {escape(CLASS_WEATHER[k])}</div>
+      <div class='wx-weather'><b>Cuaca yang mungkin terjadi saat itu:</b> {escape(CLASS_WEATHER[k])}</div>
+      {catatan}
       <div class='wx-meta'>
         <span>Kawasan sekitar umumnya <b>{dec(k_to_c(w['bt_median']), 0)} °C</b></span>
         <span>Data arsip <b>{when}</b></span>
@@ -2086,7 +2117,7 @@ def render_technical() -> None:
             bar_note = ("batang galat = ± SD antar-seed" if current_eval() is not None else "batang galat = IK 95% Wilson")
             md(card("Akurasi vs skala komputasi",
                     img_html(cached_png("efficiency", ("eff", best_arch(), eval_signature())), "Akurasi vs parameter")
-                    + f"<div class='note'>Sumbu-x logaritmik; {bar_note}. Titik merah tua = model "
+                    + f"<div class='note'>Sumbu-x logaritmik; {bar_note}. Titik biru tua = model "
                       "terpilih. Grafik ini membantu menimbang akurasi terhadap biaya komputasi.</div>",
                     kicker="Efficiency frontier"))
         with e2:

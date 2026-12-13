@@ -146,6 +146,15 @@ def city_candidates() -> list:
     return [c[0] for c in getattr(fc3, "KOTA", [])] or ["Bandung", "Bogor", "Cirebon", "Tasikmalaya"]
 
 
+def di_luar_area_latih(nama: str) -> bool:
+    fc3 = sys.modules.get("fc3_inference")
+    c = next((c for c in getattr(fc3, "KOTA", []) if c[0] == nama), None)
+    if c is None:
+        return False
+    (lo0, lo1), (la0, la1) = fc3.TRAIN_LON, fc3.TRAIN_LAT
+    return not (lo0 <= c[2] <= lo1 and la0 <= c[1] <= la1)
+
+
 def city_card(at) -> str:
     """HTML kartu utama kota (di luar expander)."""
     return next((m.value for m in at.markdown if "class='city-name'" in m.value), "")
@@ -337,8 +346,12 @@ def f03():
         kartu = city_card(at)
         good = (not m["exception"] and not m["error"] and kota in kartu and "°C" in kartu
                 and "±89 km" in kartu and at.selectbox(key="public_city").value == kota)
+        luar = di_luar_area_latih(kota)
+        flag_ok = ("di luar wilayah data latih" in kartu) == luar
+        good &= flag_ok
         ok &= good
-        hasil.append(f"{kota}: {'kartu & peta tampil' if good else 'GAGAL'}")
+        hasil.append(f"{kota}: {'kartu & peta tampil' if good else 'GAGAL'}"
+                     + (", catatan di luar area latih tampil" if luar and flag_ok else ""))
     # memilih kota dengan mengetuk pil pada daftar kota
     try:
         target_pil = next(c for c in ("Kuningan", "Garut", "Subang") if c in raws and c != at.selectbox(key="public_city").value)
@@ -367,7 +380,8 @@ def f03():
     record("F-03", ok,
            f"Pemilihan {len(uji)} kabupaten/kota lewat kotak pencarian dan satu kota lewat pil daftar kota "
            "(termasuk Jawa Barat bagian timur dan selatan) memperbarui kartu, "
-           "suhu puncak awan °C, keterangan radius ±89 km, dan kotak analisis pada peta (" + "; ".join(hasil) + "); "
+           "suhu puncak awan °C, keterangan radius ±89 km, kotak analisis pada peta, serta catatan khusus bagi kota "
+           "yang berada di luar wilayah data latih (" + "; ".join(hasil) + "); "
            "pada citra uji dengan piksel di sekitar Bandung dikosongkan, kartu menyatakan data tidak valid tanpa galat.",
            f"invalid={invalid_ok} {m2}")
 
