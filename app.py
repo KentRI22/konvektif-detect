@@ -327,6 +327,9 @@ footer { visibility: hidden; }
            font-variant-numeric: tabular-nums; }
 .wx-tl { font-size: .98rem; color: var(--ink2); padding-bottom: 6px; line-height: 1.45; }
 .wx-tl b { color: var(--ink); }
+.wx-tlabel { display: inline-block; font-weight: 800; color: var(--ink); background: #EEF2FF; border: 1px solid #C7D2FE;
+             border-radius: 8px; padding: 2px 9px; margin-bottom: 4px; font-size: .95rem; }
+.wx-notair { display: block; margin-top: 4px; font-size: .86rem; color: #9A3412; font-weight: 600; }
 .wx-cat { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 1.4rem; font-weight: 800; color: var(--ink); }
 .wx-cat i { display: inline-block; width: 16px; height: 16px; border-radius: 4px; background: var(--c); flex: none; }
 .wx-desc { font-size: 1.05rem; color: var(--ink2); margin-top: 4px; line-height: 1.55; }
@@ -1408,9 +1411,12 @@ def build_city_card(w, radius_km: float, dt_obj=None) -> str:
     col = CLASS_COLORS[k]
     if w.get("bt_local") is not None:
         temp = f"{dec(k_to_c(w['bt_local']), 0)}°C"
-        tl = f"suhu puncak awan<br>di atas <b>{name}</b> · {escape(temp_phrase(w['bt_local']).split(':')[0])}"
+        tl = (f"<span class='wx-tlabel'>☁️ Suhu PUNCAK AWAN</span><br>di atas <b>{name}</b> · "
+              f"{escape(temp_phrase(w['bt_local']).split(':')[0])}"
+              "<span class='wx-notair'>Bukan suhu udara di darat: diukur satelit di puncak awan, "
+              "beberapa kilometer di atas permukaan.</span>")
     else:
-        temp, tl = "–", "suhu di titik kota tidak tersedia"
+        temp, tl = "–", "suhu puncak awan di titik kota tidak tersedia"
     catatan = ""
     if not w.get("in_train_area", True):
         catatan += (f"<div class='wx-flag'>ℹ️ {name} berada di luar wilayah data latih model, sehingga hasil untuk "
@@ -1418,7 +1424,7 @@ def build_city_card(w, radius_km: float, dt_obj=None) -> str:
     tepi = near_class_edge(w.get("bt_median"))
     if tepi is not None:
         lo_k, hi_k = tepi
-        catatan += (f"<div class='wx-flag'>↔️ Suhu kawasan sekitar ({dec(k_to_c(w['bt_median']), 0)} °C) dekat dengan "
+        catatan += (f"<div class='wx-flag'>↔️ Suhu puncak awan di kawasan sekitar ({dec(k_to_c(w['bt_median']), 0)} °C) dekat dengan "
                     f"batas antara <b>{escape(PUBLIC_NAMES[lo_k])}</b> dan <b>{escape(PUBLIC_NAMES[hi_k])}</b>. "
                     "Pada suhu seperti ini, kategori bisa saja termasuk salah satu dari keduanya.</div>")
     beda = ""
@@ -1438,7 +1444,7 @@ def build_city_card(w, radius_km: float, dt_obj=None) -> str:
       <div class='wx-weather'><b>Cuaca yang mungkin terjadi saat itu:</b> {escape(CLASS_WEATHER[k])}</div>
       {catatan}
       <div class='wx-meta'>
-        <span>Kawasan sekitar umumnya <b>{dec(k_to_c(w['bt_median']), 0)} °C</b></span>
+        <span>Puncak awan di kawasan sekitar umumnya <b>{dec(k_to_c(w['bt_median']), 0)} °C</b></span>
         <span>Data arsip <b>{when}</b></span>
       </div>
       {beda}
